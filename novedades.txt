@@ -1,3 +1,2 @@
-- Bloquear webs: categorías en la misma lista, buscador y botón "Marcar todas"
-- Ventana más chica (entra en pantallas chicas) y opción de pantalla completa
-- Ícono nuevo de PC + celular
+- Bloquear webs: la lista es mucho más grande (entran casi el doble de páginas)
+- El botón de contraseña muestra si hay una puesta

@@ -3352,48 +3352,46 @@ foreach ($o in $DnsOpciones) {
 }
 
 $sub = $pestNet.Paneles['Bloquear webs']
-$lblClave = New-Texto 'Sin contraseña: cualquiera puede desbloquear.' 0 0 300 32 $fNegrita $cAmarillo
-$lblClave.TextAlign = 'MiddleLeft'
-$sub.Controls.Add((Reg $lblClave 'full' 0 -1 230))
-$btnClave = New-Boton 'Poner contraseña' 220 32 $true
-$btnClave.Top = 0
-Agregar-Nota $sub 38 'Pegá una o varias páginas (o links enteros) y tocá "Bloquear".' 22
-$sub.Controls.Add((Reg $btnClave 'der'))
+$TextoAyudaWeb = 'Pegá una o varias páginas (o links enteros) y tocá "Bloquear".'
+$lblClave = New-Texto '' 0 0 10 10 $fNegrita $cAmarillo
+$btnClave = New-Boton 'Poner contraseña' 220 30 $true
 $txtWeb = New-Object System.Windows.Forms.TextBox
 $txtWeb.Multiline = $true; $txtWeb.ScrollBars = 'None'; $txtWeb.WordWrap = $true; $txtWeb.AcceptsReturn = $true
 $txtWeb.BackColor = $cPanel; $txtWeb.ForeColor = $cTexto; $txtWeb.BorderStyle = 'FixedSingle'
 $txtWeb.Font = New-Object System.Drawing.Font('Segoe UI', 11)
-$txtWeb.Location = New-Object System.Drawing.Point(0, 64)
-$txtWeb.Height = 46
+$txtWeb.Location = New-Object System.Drawing.Point(0, 24)
+$txtWeb.Height = 36
 $sub.Controls.Add((Reg $txtWeb 'full' 0 -1 140))
-$btnBloquear = New-Boton 'Bloquear' 130 46 $true
-$btnBloquear.Top = 64
+$btnBloquear = New-Boton 'Bloquear' 130 36 $true
+$btnBloquear.Top = 24
 $sub.Controls.Add((Reg $btnBloquear 'der'))
-$lblDetectadas = New-Texto '' 0 112 400 20 $fChica $cTexto2
+$lblDetectadas = New-Texto $TextoAyudaWeb 0 0 400 22 $fDesc $cTexto2
 $sub.Controls.Add((Reg $lblDetectadas 'full'))
-$sub.Controls.Add((New-Texto 'Ver:' 0 136 50 34 $fDesc $cTexto2))
+$sub.Controls.Add((New-Texto 'Ver:' 0 68 50 32 $fDesc $cTexto2))
 $ListasRapidas = @{ redes = @('facebook.com', 'instagram.com', 'tiktok.com', 'x.com', 'twitter.com', 'snapchat.com', 'reddit.com'); videos = @('youtube.com', 'twitch.tv', 'netflix.com', 'kick.com'); apuestas = @('bet365.com', 'betano.com', 'codere.com', 'bplay.bet.ar', 'stake.com'); adultos = @('pornhub.com', 'xvideos.com', 'xvideos.es', 'xvideos2.com', 'xnxx.com', 'xnxx.es', 'xhamster.com', 'xhamster.desi', 'redtube.com', 'youporn.com', 'tube8.com', 'spankbang.com', 'eporner.com', 'txxx.com', 'hclips.com', 'porn.com', 'beeg.com', 'tnaflix.com', 'empflix.com', 'drtuber.com', 'sunporno.com', 'motherless.com', 'pornhd.com', 'porntrex.com', 'youjizz.com', 'thumbzilla.com', '4tube.com', 'porntube.com', 'fuq.com', 'hqporner.com', 'daftsex.com', 'cumlouder.com', 'brazzers.com', 'onlyfans.com', 'fansly.com', 'chaturbate.com', 'stripchat.com', 'bongacams.com', 'livejasmin.com', 'cam4.com', 'camsoda.com', 'myfreecams.com', 'rule34.xxx', 'e-hentai.org', 'nhentai.net', 'hanime.tv', '3movs.com', 'pornone.com', 'perfectgirls.net', 'noodlemagazine.com', 'faphouse.com', 'manyvids.com', 'clips4sale.com', 'erome.com', 'redgifs.com', 'imagefap.com', 'xxxbunker.com', 'pornpics.com', 'sxyprn.com', 'tktube.com') }
 $script:CatsMarcadas = @{}
 $botonesCat = @()
 $xc = 56
 foreach ($cat in @(@('Bloqueadas', ''), @('Redes', 'redes'), @('Videos', 'videos'), @('Apuestas', 'apuestas'), @('Adultos', 'adultos'))) {
-    $bc = New-Boton $cat[0] 100 34
+    $bc = New-Boton $cat[0] 100 32
     $bc.Width = [System.Windows.Forms.TextRenderer]::MeasureText($cat[0], $fNegrita).Width + 30
-    $bc.Location = New-Object System.Drawing.Point($xc, 134)
+    $bc.Location = New-Object System.Drawing.Point($xc, 68)
     $bc.Tag = $cat[1]
     $bc.Add_Click({ Elegir-VistaWeb ([string]$this.Tag) })
     $sub.Controls.Add($bc)
     $botonesCat += $bc
     $xc += $bc.Width + 6
 }
-$sub.Controls.Add((New-Texto 'Buscar:' 0 176 50 30 $fDesc $cTexto2))
+$sub.Controls.Add((New-Texto 'Buscar:' 0 108 50 30 $fDesc $cTexto2))
 $txtBuscarWeb = New-Object System.Windows.Forms.TextBox
 $txtBuscarWeb.BackColor = $cPanel; $txtBuscarWeb.ForeColor = $cTexto; $txtBuscarWeb.BorderStyle = 'FixedSingle'
 $txtBuscarWeb.Font = New-Object System.Drawing.Font('Segoe UI', 11)
-$txtBuscarWeb.Location = New-Object System.Drawing.Point(56, 176)
-$sub.Controls.Add((Reg $txtBuscarWeb 'full'))
+$txtBuscarWeb.Location = New-Object System.Drawing.Point(56, 108)
+$sub.Controls.Add((Reg $txtBuscarWeb 'full' 0 -1 232))
+$btnClave.Top = 106
+$sub.Controls.Add((Reg $btnClave 'der'))
 $listaWebs = New-ListaLinda $true 40 $fNormal 'No hay páginas bloqueadas.'
-$listaWebs.Location = New-Object System.Drawing.Point(0, 214)
+$listaWebs.Location = New-Object System.Drawing.Point(0, 146)
 $sub.Controls.Add((Reg $listaWebs 'full' 0 56))
 $btnDesbloquear = New-Boton 'Desbloquear las marcadas' 200 44
 $sub.Controls.Add((Reg $btnDesbloquear 'h0' 46))
@@ -4247,7 +4245,7 @@ function Paginas-ABloquear {
 }
 function Contar-Detectadas {
     $n = (Paginas-ABloquear).Count
-    if ($n -eq 0) { $lblDetectadas.Text = '' }
+    if ($n -eq 0) { $lblDetectadas.Text = $TextoAyudaWeb }
     elseif ($n -eq 1) { $lblDetectadas.Text = 'Se va a bloquear 1 página. Tocá "Bloquear".' }
     else { $lblDetectadas.Text = 'Se van a bloquear ' + $n + ' páginas. Tocá "Bloquear" para bloquearlas todas juntas.' }
 }
@@ -4732,8 +4730,9 @@ $btnClaveQuitar.Add_Click({
 foreach ($t in @($txtClave1, $txtClave2)) { $t.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'Enter') { $e.SuppressKeyPress = $true; $btnClaveSi.Focus(); [void]$btnClaveSi.GetType().GetMethod('OnClick', [System.Reflection.BindingFlags]'NonPublic,Instance').Invoke($btnClaveSi, @([EventArgs]::Empty)) } }) }
 $form.Add_KeyDown({ param($s, $e) if ($capaClave.Visible -and $e.KeyCode -eq 'Escape') { $capaClave.Visible = $false } })
 function Mostrar-EstadoClave {
-    if (Hay-Clave) { $lblClave.Text = 'Protegido con contraseña'; $lblClave.ForeColor = $cVerde; $btnClave.Text = 'Cambiar o quitar contraseña' }
-    else { $lblClave.Text = 'Sin contraseña: cualquiera puede desbloquear.'; $lblClave.ForeColor = $cAmarillo; $btnClave.Text = 'Poner contraseña' }
+    if (Hay-Clave) { $lblClave.Text = 'Protegido con contraseña'; $btnClave.Text = 'Contraseña: puesta ✓' }
+    else { $lblClave.Text = 'Sin contraseña'; $btnClave.Text = 'Poner contraseña' }
+    $btnClave.Invalidate()
 }
 $btnClave.Add_Click({
     if (Hay-Clave) { Pedir-Clave 'Para cambiar o quitar la contraseña, primero escribí la actual.' { Crear-Clave } } else { Crear-Clave }
@@ -5073,6 +5072,7 @@ $DescBotones = [ordered]@{
     'Bloquear' = 'Bloquea las páginas escritas arriba en toda la PC, aunque el programa esté cerrado.'
     'Desbloquear las marcadas' = 'Vuelve a permitir las páginas marcadas (pide la contraseña si pusiste una).'
     'Poner contraseña' = 'Pide una contraseña cada vez que quieras sacar un bloqueo.'
+    'Contraseña: puesta ✓' = 'Hay contraseña: hace falta para desbloquear páginas. Tocalo para cambiarla o quitarla.'
     'Quitar la contraseña' = 'Deja de pedir contraseña para sacar bloqueos.'
     'Empezar concentración' = 'Bloquea por un rato las páginas que te distraen.'
     'Terminar ahora' = 'Termina la concentración antes de tiempo.'

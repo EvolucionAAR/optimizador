@@ -1,5 +1,3 @@
-- Primera versión con actualizaciones automáticas
-- PC y Celular en un solo programa, con menú ☰ e Inicio
-- Botón ⓘ con la explicación completa de cada opción
-- Bloquear webs: buscador y categorías en la misma lista
-- Ventana más chica y opción de abrir en pantalla completa
+- Bloquear webs: categorías en la misma lista, buscador y botón "Marcar todas"
+- Ventana más chica (entra en pantallas chicas) y opción de pantalla completa
+- Ícono nuevo de PC + celular

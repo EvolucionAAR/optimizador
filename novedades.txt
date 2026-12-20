@@ -1,3 +1,4 @@
-- Todo el programa (PC y Celular) abre en una ventana chica, igual que el inicio
-- Si algo no entra, se desliza con la rueda del mouse
-- Apariencia: los colores en 2 filas
+- Todo más compacto: entra mucho más en cada sección
+- Buscador en todas las listas (juegos, programas, apps, etc.)
+- Los juegos muestran su icono
+- Arreglado el botón "Copiar detalle"

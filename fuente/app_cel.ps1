@@ -1888,7 +1888,7 @@ $fDesc = New-Object System.Drawing.Font('Segoe UI', 9.5)
 $fChica = New-Object System.Drawing.Font('Segoe UI', 9)
 $fNegrita = New-Object System.Drawing.Font('Segoe UI Semibold', 10)
 $fSub = New-Object System.Drawing.Font('Segoe UI Semibold', 11.5)
-$fTitulo = New-Object System.Drawing.Font('Segoe UI Semibold', 17)
+$fTitulo = New-Object System.Drawing.Font('Segoe UI Semibold', 15)
 $fGrande = New-Object System.Drawing.Font('Segoe UI Semibold', 17)
 $fEnorme = New-Object System.Drawing.Font('Segoe UI Semibold', 30)
 $fLog = New-Object System.Drawing.Font('Consolas', 10)
@@ -2174,7 +2174,7 @@ function Lista-Desplazar($c, [double]$d) { $c.Tag.Scroll += $d; Lista-Ajustar $c
 function Lista-Recalcular($c) {
     $t = $c.Tag
     $t.Vis.Clear()
-    foreach ($it in $t.Items) { if (-not $t.Filtro -or $it.G -eq $t.Filtro -or ($it.G2 -and $it.G2 -eq $t.Filtro)) { [void]$t.Vis.Add($it) } }
+    foreach ($it in $t.Items) { if ((-not $t.Filtro -or $it.G -eq $t.Filtro -or ($it.G2 -and $it.G2 -eq $t.Filtro)) -and (-not $t.Busca -or ([string]$it.T).IndexOf([string]$t.Busca, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) { [void]$t.Vis.Add($it) } }
     Lista-Ajustar $c
     Lista-BotonTodas $c
     $c.Invalidate()
@@ -2291,6 +2291,10 @@ function Pintar-Lista($c, $g) {
             }
             $ruta.Dispose()
             $x += 30
+        }
+        if ($it.ContainsKey('Ico')) {
+            if ($it.Ico) { $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($it.Ico, $x, ($y + [int](($fila - 24) / 2)), 24, 24) }
+            $x += 32
         }
         $limite = $derecha
         if ($it.E) {
@@ -2681,7 +2685,7 @@ $barra.Controls.Add($relleno)
 $cabezaAct.Controls.Add($barra)
 $lblPaso = New-Texto 'Elegí una opción del menú de arriba a la izquierda.' 0 114 400 44 $fSub $cTexto
 $cabezaAct.Controls.Add($lblPaso)
-$lblRegistro = New-Texto 'Detalle' 0 160 200 20 $fChica $cTexto2
+$lblRegistro = New-Texto 'Detalle' 0 160 48 20 $fChica $cTexto2
 $cabezaAct.Controls.Add($lblRegistro)
 $btnCopiar = New-Boton 'Copiar detalle' 120 24
 $btnCopiar.Font = $fChica
@@ -2703,7 +2707,7 @@ function Ajustar-Tamanos {
     $resto = $form.ClientSize.Width
     $estadoBar.Visible = ($form.ClientSize.Height -ge 760)
     if ($lateral.Visible) { Ubicar-Menu }
-    $actividad.Width = [Math]::Max(300, [int]($resto * 0.34))
+    $actividad.Width = [Math]::Max(270, [int]($resto * 0.29))
     $ancho = $actividad.Width - $actividad.Padding.Left - $actividad.Padding.Right
     $barra.Width = $ancho
     $lblPaso.Width = $ancho
@@ -2935,6 +2939,17 @@ function Armar-PestanaApps($sub, [string]$desc, $filtros, [string]$txtSi, [strin
     $sub.Controls.Add((Reg $r.Lista 'full' 0 56))
     $r.Todas.Tag = $r.Lista
     $r.Todas.Add_Click({ Lista-MarcarTodas $this.Tag })
+    $lb = New-Texto 'Buscar:' 322 ($y0 + 48) 56 36 $fDesc $cTexto2
+    $lb.TextAlign = 'MiddleLeft'
+    $sub.Controls.Add($lb)
+    $r.Buscar = New-Object System.Windows.Forms.TextBox
+    $r.Buscar.BackColor = $cPanel; $r.Buscar.ForeColor = $cTexto; $r.Buscar.BorderStyle = 'FixedSingle'
+    $r.Buscar.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $r.Buscar.Location = New-Object System.Drawing.Point(380, ($y0 + 51))
+    $r.Buscar.Width = 200
+    $r.Buscar.Tag = $r.Lista
+    $r.Buscar.Add_TextChanged({ $l = $this.Tag; $l.Tag.Busca = $this.Text.Trim(); $l.Tag.Scroll = 0; Lista-Recalcular $l })
+    $sub.Controls.Add((Reg $r.Buscar 'full'))
     $sub.Controls.Add((New-Texto 'Mostrar:' 0 ($y0 + 98) 64 30 $fDesc $cTexto2))
     $r.Filtro = New-Segmentos $sub 66 ($y0 + 94) $filtros { param($v, $l) Lista-Filtrar $l $v } 34 $r.Lista
     Segmentos-Marcar $r.Filtro ''
@@ -4823,6 +4838,34 @@ foreach ($b in @($script:EstBtn.Keys)) {
         $b.Add_MouseDown({ $cartelDesc.Visible = $false })
     }
 }
+
+
+# ==========================================================
+#   Compactar: todo un poco más chico para aprovechar el espacio
+# ==========================================================
+$script:Esc = 0.86
+function Dentro-Opciones($c) { $p = $c.Parent; while ($p) { if ($p -eq $opciones) { return $true }; $p = $p.Parent }; return $false }
+function Compactar-Hijos($padre) {
+    $f = $script:Esc
+    foreach ($c in @($padre.Controls)) {
+        $h = $c.Height
+        if ($c -is [System.Windows.Forms.TextBox] -or $h -le 32) {
+            $c.Top = [Math]::Max(0, [int][Math]::Round(($c.Top + $h / 2) * $f - $h / 2))
+        } else {
+            $c.Top = [int][Math]::Round($c.Top * $f)
+            $c.Height = [int][Math]::Round($h * $f)
+        }
+        if ($c.Tag -is [hashtable] -and $c.Tag.ContainsKey('Fila')) { $c.Tag.Fila = [Math]::Max(30, [int][Math]::Round($c.Tag.Fila * $f)) }
+        elseif ($c.Controls.Count -gt 0) { Compactar-Hijos $c }
+    }
+}
+foreach ($e in $script:Layout) {
+    if (-not (Dentro-Opciones $e.C)) { continue }
+    if ($e.Abajo -gt 0) { $e.Abajo = [int][Math]::Round($e.Abajo * $script:Esc) }
+    if ($e.Llenar -gt 0) { $e.Llenar = [int][Math]::Round($e.Llenar * $script:Esc) }
+}
+foreach ($s in @($secciones.Values)) { Compactar-Hijos $s }
+$opciones.Padding = New-Object System.Windows.Forms.Padding(18, 12, 16, 10)
 
 
 # ==========================================================

@@ -4877,11 +4877,12 @@ $opciones.Padding = New-Object System.Windows.Forms.Padding(18, 12, 16, 10)
 #   Pestañas que se deslizan con la rueda del mouse (para ventanas chicas)
 # ==========================================================
 $script:Desp = @{}
+if (-not ('RedibujoOpt' -as [type])) { Add-Type 'using System; using System.Runtime.InteropServices; public static class RedibujoOpt { [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l); }' }
 $excluir = @{}
 foreach ($e in $script:Layout) { if (($e.Abajo -gt 0 -or $e.Llenar -ge 0) -and $e.C.Parent) { $excluir[$e.C.Parent.GetHashCode()] = 1 } }
 function Agregar-Rueda($c, $panel) {
     if ($c.Tag -is [hashtable] -and $c.Tag.ContainsKey('Vis')) { return }   # las listas ya se deslizan solas
-    $c.Add_MouseWheel({ param($s, $e) $p = $script:DespDe[$s.GetHashCode()]; if ($p) { Desp-Mover $p ([int](-$e.Delta / 120 * 60)) } })
+    $c.Add_MouseWheel({ param($s, $e) $p = $script:DespDe[$s.GetHashCode()]; if ($p) { Desp-Mover $p ([int](-$e.Delta / 120 * 50)) } })
     $script:DespDe[$c.GetHashCode()] = $panel
     foreach ($h in $c.Controls) { Agregar-Rueda $h $panel }
 }
@@ -4905,9 +4906,14 @@ function Desp-Mover($p, [int]$delta) {
     $nuevo = [Math]::Max(0, [Math]::Min($maximo, $st.Off + $delta))
     $d = $nuevo - $st.Off
     if ($d -ne 0) {
+        # Se congela el dibujo mientras se mueve todo y se dibuja una sola vez al final (sin parpadeo ni filas fantasma)
+        [RedibujoOpt]::SendMessage($p.Handle, 0x0B, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
         $p.SuspendLayout()
         foreach ($c in $p.Controls) { if ($c -ne $st.Barra) { $c.Top -= $d } }
         $p.ResumeLayout()
+        [RedibujoOpt]::SendMessage($p.Handle, 0x0B, [IntPtr]1, [IntPtr]::Zero) | Out-Null
+        $p.Invalidate($true)
+        $p.Update()
         $st.Off = $nuevo
     }
     if ($maximo -gt 0) {

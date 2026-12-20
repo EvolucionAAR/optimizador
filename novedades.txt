@@ -1,1 +1,1 @@
-- Los interruptores cambian apenas termina la tarea, sin demora
+- Deslizar con la rueda del mouse ya no parpadea ni deja filas encimadas

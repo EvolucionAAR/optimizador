@@ -4455,12 +4455,22 @@ function Filtrar-Webs {
         $listaWebs.Tag.Vacio = 'No hay páginas que coincidan.'
     }
     Lista-Poner $listaWebs $items
+    Actualizar-BotonWebs
+}
+# El botón de abajo dice "Bloquear" o "Desbloquear" según lo que esté marcado
+function Actualizar-BotonWebs {
+    $t = 'Desbloquear las marcadas'
+    if ($script:VistaWeb -ne '') {
+        $ya = @{}; foreach ($d in $script:WebsBloqueadas) { $ya[[string]$d] = 1 }
+        $marc = @(Lista-Marcadas $listaWebs)
+        $sin = @($marc | Where-Object { -not $ya.ContainsKey([string]$_) })
+        if ($marc.Count -eq 0 -or $sin.Count -gt 0) { $t = 'Bloquear las marcadas' }
+    }
+    if ($btnDesbloquear.Text -ne $t) { $btnDesbloquear.Text = $t; $btnDesbloquear.Invalidate() }
 }
 function Elegir-VistaWeb([string]$v) {
     $script:VistaWeb = $v
     foreach ($b in $botonesCat) { Estilo-Boton $b ([string]$b.Tag -eq $v) }
-    if ($v -eq '') { $btnDesbloquear.Text = 'Desbloquear las marcadas' } else { $btnDesbloquear.Text = 'Bloquear las marcadas' }
-    $btnDesbloquear.Invalidate()
     Filtrar-Webs
 }
 $txtBuscarWeb.Add_TextChanged({ Filtrar-Webs })
@@ -4505,11 +4515,10 @@ $btnBloquear.Add_Click({
 })
 $btnDesbloquear.Add_Click({
     if ($script:VistaWeb -ne '') {
+        # En una categoría: si hay marcadas sin bloquear, se bloquean; si todas las marcadas ya están bloqueadas, se desbloquean
         $ya = @{}; foreach ($d in $script:WebsBloqueadas) { $ya[[string]$d] = 1 }
         $sel = @(@(Lista-Marcadas $listaWebs) | Where-Object { -not $ya.ContainsKey([string]$_) })
-        if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá páginas que todavía no estén bloqueadas.'; return }
-        $null = Iniciar-Tarea $tBloquear @($sel) { Cargar-Bloqueo }
-        return
+        if ($sel.Count -gt 0) { $null = Iniciar-Tarea $tBloquear @($sel) { Cargar-Bloqueo }; return }
     }
     $sel = Lista-Marcadas $listaWebs
     if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá las páginas que quieras desbloquear.'; return }
@@ -4527,7 +4536,8 @@ $btnDesbloquear.Add_Click({
     $script:SelWebs = $sel
     Pedir-Clave ('Para desbloquear ' + $sel.Count + ' páginas hace falta la contraseña.') { $null = Iniciar-Tarea $tDesbloquear $script:SelWebs { Cargar-Bloqueo } }
 })
-$btnTodasWebs.Add_Click({ Lista-MarcarTodas $listaWebs })
+$btnTodasWebs.Add_Click({ Lista-MarcarTodas $listaWebs; Actualizar-BotonWebs })
+$listaWebs.Tag.AlCambiar = { param($it) Actualizar-BotonWebs }
 $btnRedReset.Add_Click({
     Mostrar-Confirmacion ('¿Reiniciar la red de Windows?' + "`n`n" + 'Arregla la mayoría de los problemas de internet. Después hay que reiniciar la PC, y si usabas un VPN puede que tengas que volver a configurarlo.') 'Sí, reiniciar la red' { $null = Iniciar-Tarea $tRedReset }
 })

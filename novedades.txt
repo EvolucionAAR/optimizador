@@ -1,2 +1,1 @@
-- Candados: trabá una categoría o las páginas que marques por días o con su propia contraseña
-- Si alguien las desbloquea a mano, se vuelven a bloquear solas en menos de un minuto
+- Bloquear webs: ahora también se puede desbloquear desde Redes, Videos, Apuestas y Adultos

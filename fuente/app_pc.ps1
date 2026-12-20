@@ -398,9 +398,10 @@ $Ayudantes = {
         $null = Correr 'ipconfig.exe' '/flushdns'
     }
     function Dominios-Bloqueados([string]$marca) {
-        $r = @()
-        foreach ($l in (Leer-Hosts)) { if ($l -match ('^0\.0\.0\.0\s+(\S+)\s+#\s*' + [regex]::Escape($marca) + '\s*$') -and $matches[1] -notmatch '^www\.') { $r += $matches[1] } }
-        return , $r
+        $r = New-Object System.Collections.ArrayList
+        $pat = '^0\.0\.0\.0\s+(\S+)\s+#\s*' + [regex]::Escape($marca) + '\s*$'
+        foreach ($l in (Leer-Hosts)) { if ($l -match $pat -and $matches[1] -notmatch '^www\.') { [void]$r.Add($matches[1]) } }
+        return , @($r)
     }
     function Bloquear-Dominios($dominios, [string]$marca) {
         $l = New-Object System.Collections.Generic.List[string]
@@ -443,6 +444,17 @@ $ped = [IO.Path]::Combine($base, 'pedidos')
 $hosts = [IO.Path]::Combine($env:windir, 'System32\drivers\etc\hosts')
 $utf = New-Object Text.UTF8Encoding($false)
 function Hash([string]$sal, [string]$c) { $sha = [Security.Cryptography.SHA256]::Create(); return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($sal + '|' + $c))).Replace('-', '') }
+function Copiar-Lista([string]$cat) {
+    # Copia la lista completa a la carpeta protegida (solo suma, nunca saca)
+    $origen = [IO.Path]::Combine($base, 'listas\' + $cat + '.txt')
+    $dest = [IO.Path]::Combine($dir, 'lista-' + $cat + '.txt')
+    if (-not (Test-Path -LiteralPath $origen)) { return $false }
+    $set = New-Object 'Collections.Generic.HashSet[string]'
+    if (Test-Path -LiteralPath $dest) { foreach ($x in [IO.File]::ReadAllLines($dest)) { if ($x) { [void]$set.Add($x) } } }
+    foreach ($x in [IO.File]::ReadAllLines($origen)) { $x = $x.Trim().ToLower(); if ($x -match '^[a-z0-9][a-z0-9\.\-_]*\.[a-z]{2,}$') { [void]$set.Add($x) } }
+    [IO.File]::WriteAllLines($dest, [string[]]@($set))
+    return $true
+}
 function Vence($c) { if (-not $c.Hasta) { return $null }; try { return [DateTime]::Parse([string]$c.Hasta, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } catch { return $null } }
 $cand = @()
 try { $j = [IO.File]::ReadAllText($arch) | ConvertFrom-Json; $cand = @($j | Where-Object { $_ -and $_.Id }) } catch {}
@@ -457,6 +469,7 @@ if (Test-Path -LiteralPath $ped) {
                 $doms = @(@($p.Dominios) | ForEach-Object { ([string]$_).Trim().ToLower() } | Where-Object { $_ -match '^[a-z0-9][a-z0-9\.\-]*\.[a-z]{2,}$' } | Select-Object -Unique)
                 $n = New-Object PSObject -Property ([ordered]@{ Id = [guid]::NewGuid().ToString('N'); Nombre = [string]$p.Nombre; Categoria = [string]$p.Categoria; Dominios = $doms; Hasta = $null; Sal = $null; Hash = $null; Creado = $ahora.ToString('o') })
                 if ([int]$p.Dias -gt 0) { $n.Hasta = $ahora.AddDays([int]$p.Dias).ToString('o') }
+                if ([string]$p.Lista -match '^[a-z]+$' -and (Copiar-Lista ([string]$p.Lista))) { $n | Add-Member -NotePropertyName Lista -NotePropertyValue ([string]$p.Lista) -Force }
                 if ([string]$p.Clave) { $n.Sal = [guid]::NewGuid().ToString('N'); $n.Hash = Hash $n.Sal ([string]$p.Clave) }
                 if ($doms.Count -eq 0) { $r.Msg = 'vacio' }
                 elseif (-not $n.Hasta -and -not $n.Hash) { $r.Msg = 'falta' }
@@ -475,6 +488,10 @@ if (Test-Path -LiteralPath $ped) {
                     $nuevos = @(@($c.Dominios) + @(@($p.Dominios) | ForEach-Object { ([string]$_).Trim().ToLower() } | Where-Object { $_ -match '^[a-z0-9][a-z0-9\.\-]*\.[a-z]{2,}$' }) | Select-Object -Unique)
                     $c.Dominios = $nuevos; $cambio = $true; $r.Ok = $true
                 } else { $r.Msg = 'nohay' }
+            } elseif ($p.Tipo -eq 'lista') {
+                # Sumar (o actualizar) la lista completa de una categoria a un candado
+                $c = @($cand | Where-Object { $_.Id -eq $p.Id })[0]
+                if ($c -and [string]$p.Lista -match '^[a-z]+$' -and (Copiar-Lista ([string]$p.Lista))) { $c | Add-Member -NotePropertyName Lista -NotePropertyValue ([string]$p.Lista) -Force; $cambio = $true; $r.Ok = $true } else { $r.Msg = 'nohay' }
             } elseif ($p.Tipo -eq 'actualizar') {
                 # Solo se acepta un guardian nuevo si no hay ningun candado puesto
                 if ($cand.Count -eq 0 -and [string]$p.Codigo) {
@@ -499,13 +516,20 @@ if ($cambio) {
 }
 # Volver a bloquear todo lo que tenga candado
 $doms = @{}
-foreach ($c in $cand) { foreach ($d in @($c.Dominios)) { if ($d) { $doms[([string]$d).ToLower()] = 1 } } }
-if ($doms.Count -gt 0) {
+$listas = @{}
+foreach ($c in $cand) {
+    foreach ($d in @($c.Dominios)) { if ($d) { $doms[([string]$d).ToLower()] = 1 } }
+    if ([string]$c.Lista) { $listas[[string]$c.Lista] = 1 }
+}
+$extra = New-Object 'Collections.Generic.List[string]'
+foreach ($k in $listas.Keys) { $a = [IO.Path]::Combine($dir, 'lista-' + $k + '.txt'); if (Test-Path -LiteralPath $a) { $extra.AddRange([string[]][IO.File]::ReadAllLines($a)) } }
+if ($doms.Count -gt 0 -or $extra.Count -gt 0) {
     $lineas = @(); try { $lineas = @([IO.File]::ReadAllLines($hosts)) } catch {}
     $hay = @{}
     foreach ($l in $lineas) { if ($l -match '^\s*0\.0\.0\.0\s+(\S+)') { $hay[$matches[1].ToLower()] = 1 } }
     $falta = New-Object 'Collections.Generic.List[string]'
-    foreach ($d in $doms.Keys) { foreach ($x in @($d, ('www.' + $d))) { if (-not $hay.ContainsKey($x)) { $falta.Add('0.0.0.0 ' + $x + ' # OptimizadorPC') } } }
+    foreach ($d in $doms.Keys) { $xs = @($d); if ($d.Split('.').Count -eq 2) { $xs += ('www.' + $d) }; foreach ($x in $xs) { if (-not $hay.ContainsKey($x)) { $falta.Add('0.0.0.0 ' + $x + ' # OptimizadorPC') } } }
+    foreach ($x in $extra) { if ($x -and -not $hay.ContainsKey($x)) { $hay[$x] = 1; $falta.Add('0.0.0.0 ' + $x + ' # OptimizadorPC-protegida') } }
     if ($falta.Count -gt 0) {
         $todo = New-Object 'Collections.Generic.List[string]'
         foreach ($l in $lineas) { $todo.Add($l) }
@@ -571,6 +595,65 @@ if ($doms.Count -gt 0) {
         if (($actual -replace "`r", '') -ne ($CodigoGuardian -replace "`r", '') -and @(Leer-Candados).Count -eq 0) {
             $null = Enviar-Pedido @{ Tipo = 'actualizar'; Codigo = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($CodigoGuardian)) }
         }
+    }
+
+    # ---------- Listas completas (StevenBlack): adultos y apuestas ----------
+    $DirListas = [System.IO.Path]::Combine($DirOpt, 'listas')
+    $UrlListas = @{ adultos = 'https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts'; apuestas = 'https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling-only/hosts' }
+    function Leer-ListaGrande([string]$cat) {
+        $a = [System.IO.Path]::Combine($DirListas, $cat + '.txt')
+        if (-not (Test-Path -LiteralPath $a)) { return , @() }
+        return , @([System.IO.File]::ReadAllLines($a) | Where-Object { $_ })
+    }
+    # Baja la lista (o usa la guardada si tiene menos de 7 días). Devuelve si hay lista para usar.
+    function Bajar-ListaGrande([string]$cat) {
+        $a = [System.IO.Path]::Combine($DirListas, $cat + '.txt')
+        if ((Test-Path -LiteralPath $a) -and ((Get-Date) - (Get-Item -LiteralPath $a).LastWriteTime).TotalDays -lt 7) { return $true }
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $wc = New-Object System.Net.WebClient
+            $txt = $wc.DownloadString($UrlListas[$cat])
+            $doms = New-Object 'System.Collections.Generic.HashSet[string]'
+            foreach ($l in ($txt -split "`n")) {
+                if ($l -match '^\s*0\.0\.0\.0\s+([A-Za-z0-9][A-Za-z0-9\.\-_]*\.[A-Za-z]{2,})\s*(#.*)?$') { [void]$doms.Add($matches[1].ToLower()) }
+            }
+            if ($doms.Count -lt 500) { return (Test-Path -LiteralPath $a) }
+            [void][System.IO.Directory]::CreateDirectory($DirListas)
+            [System.IO.File]::WriteAllLines($a, [string[]]@($doms))
+            return $true
+        } catch { return (Test-Path -LiteralPath $a) }
+    }
+    # Recordar qué versión de la lista completa ya se le pasó al guardián
+    function Marcar-ListaSincronizada([string]$cat) { try { [System.IO.File]::WriteAllText([System.IO.Path]::Combine($DirListas, $cat + '.sync'), (Get-Date).ToString('o')) } catch {} }
+    function Lista-SinSincronizar([string]$cat) {
+        $a = [System.IO.Path]::Combine($DirListas, $cat + '.txt'); $m = [System.IO.Path]::Combine($DirListas, $cat + '.sync')
+        if (-not (Test-Path -LiteralPath $a)) { return $false }
+        if (-not (Test-Path -LiteralPath $m)) { return $true }
+        return ((Get-Item -LiteralPath $a).LastWriteTime -gt (Get-Item -LiteralPath $m).LastWriteTime)
+    }
+    # Bloquear o desbloquear miles de páginas de una vez (rápido)
+    function Bloquear-Lista($dominios, [string]$marca) {
+        $lineas = @(Leer-Hosts)
+        $hay = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($l in $lineas) { if ($l -match '^\s*0\.0\.0\.0\s+(\S+)') { [void]$hay.Add($matches[1].ToLower()) } }
+        $todo = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($l in $lineas) { $todo.Add($l) }
+        $n = 0
+        foreach ($d in $dominios) { if ($d -and $hay.Add([string]$d)) { $todo.Add('0.0.0.0 ' + $d + ' # ' + $marca); $n++ } }
+        if ($n -gt 0) { Escribir-Hosts $todo }
+        return $n
+    }
+    function Desbloquear-Lista([string]$marca) {
+        $pat = '#\s*' + [regex]::Escape($marca) + '\s*$'
+        $l = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($x in (Leer-Hosts)) { if ($x -notmatch $pat) { $l.Add($x) } }
+        Escribir-Hosts $l
+    }
+    function Contar-Lista([string]$marca) {
+        $pat = '#\s*' + [regex]::Escape($marca) + '\s*$'
+        if ($marca -ne 'OptimizadorPC') { $pat = '#\s*(' + [regex]::Escape($marca) + '|OptimizadorPC-protegida)\s*$' }
+        $n = 0; foreach ($x in (Leer-Hosts)) { if ($x -match $pat) { $n++ } }
+        return $n
     }
 
     function Libre-C { try { return (New-Object System.IO.DriveInfo 'C').AvailableFreeSpace } catch { return 0 } }
@@ -1137,6 +1220,14 @@ $tDesbloquear = {
     Paso 'Listo! Páginas desbloqueadas' 100
 }
 $tListaBloqueo = {
+    # Listas completas: si están bloqueadas, se actualizan solas una vez por semana
+    $grandes = @{}
+    foreach ($cat in @($UrlListas.Keys)) {
+        $on = (Contar-Lista ('OptimizadorPC-' + $cat)) -gt 0
+        if ($on) { if (Bajar-ListaGrande $cat) { $null = Bloquear-Lista (Leer-ListaGrande $cat) ('OptimizadorPC-' + $cat) } }
+        $grandes[$cat] = @{ On = $on; N = @(Leer-ListaGrande $cat).Count }
+    }
+    $Sync.Grandes = $grandes
     # Si hay candados y alguien borró la tarea que los cuida, se vuelve a crear
     $cands = @(Leer-Candados)
     if ($cands.Count -gt 0) {
@@ -1152,9 +1243,14 @@ $tListaBloqueo = {
         foreach ($cat in @($porCat.Keys)) {
             $tiene = @{}
             foreach ($c in $porCat[$cat]) { foreach ($d in @($c.Dominios)) { $tiene[([string]$d).ToLower()] = 1 } }
+            # La lista completa entra al candado (o se actualiza) si está bloqueada
+            if ($grandes.ContainsKey($cat) -and $grandes[$cat].On -and (-not [string]$porCat[$cat][0].Lista -or (Lista-SinSincronizar $cat))) {
+                $rl = Enviar-Pedido @{ Tipo = 'lista'; Id = [string]$porCat[$cat][0].Id; Lista = $cat }
+                if ($rl -and $rl.Ok) { $null = Marcar-ListaSincronizada $cat }
+            }
             $faltan = @(@($Arg.Listas[$cat]) | Where-Object { -not $tiene.ContainsKey($_) })
             if ($faltan.Count -eq 0) { continue }
-            Bloquear-Dominios $faltan 'OptimizadorPC'
+            $null = Bloquear-Lista $faltan 'OptimizadorPC'
             $c = $porCat[$cat][0]
             $r = Enviar-Pedido @{ Tipo = 'sumar'; Id = [string]$c.Id; Dominios = $faltan }
             if (-not ($r -and $r.Ok)) {
@@ -1167,7 +1263,29 @@ $tListaBloqueo = {
             }
         }
     }
-    $Sync.Datos = Dominios-Bloqueados 'OptimizadorPC'
+    # Las de las listas completas no se muestran una por una (son miles)
+    $deListas = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($cat in @($UrlListas.Keys)) { foreach ($d in (Leer-ListaGrande $cat)) { [void]$deListas.Add($d) } }
+    $Sync.Datos = @(Dominios-Bloqueados 'OptimizadorPC' | Where-Object { -not $deListas.Contains([string]$_) })
+}
+$tListaGrande = {
+    Log ''
+    $cat = [string]$Arg.Cat
+    if ($Arg.On) {
+        Paso ('Bajando la lista completa de ' + $Arg.Nombre) -1
+        if (-not (Bajar-ListaGrande $cat)) { Log '   No se pudo bajar la lista. Revisá la conexión a internet.'; Paso 'No se pudo bajar la lista' 100; return }
+        $doms = Leer-ListaGrande $cat
+        Paso ('Bloqueando ' + $doms.Count + ' páginas') 60
+        $n = Bloquear-Lista $doms ('OptimizadorPC-' + $cat)
+        Activar-Ajuste 'doh'
+        Log ('   Se bloquearon ' + $n + ' páginas de ' + $Arg.Nombre + '.')
+        Log '   La lista se actualiza sola una vez por semana.'
+        Paso ('Listo! Lista completa de ' + $Arg.Nombre + ' bloqueada') 100
+    } else {
+        Paso ('Desbloqueando la lista completa de ' + $Arg.Nombre) 50
+        Desbloquear-Lista ('OptimizadorPC-' + $cat)
+        Paso 'Listo! Lista completa desbloqueada' 100
+    }
 }
 $tCandadoCrear = {
     Log ''
@@ -1177,10 +1295,14 @@ $tCandadoCrear = {
     Bloquear-Dominios @($Arg.Dominios) 'OptimizadorPC'
     Activar-Ajuste 'doh'
     Paso 'Guardando el candado (puede tardar hasta un minuto)' 65
-    $r = Enviar-Pedido @{ Tipo = 'crear'; Nombre = $Arg.Nombre; Categoria = $Arg.Categoria; Dominios = @($Arg.Dominios); Dias = $Arg.Dias; Clave = $Arg.Clave }
+    $doms = @($Arg.Dominios)
+    $lista = ''
+    if ($Arg.Categoria -and $UrlListas.ContainsKey([string]$Arg.Categoria) -and (Contar-Lista ('OptimizadorPC-' + $Arg.Categoria)) -gt 0) { $lista = [string]$Arg.Categoria }
+    $r = Enviar-Pedido @{ Tipo = 'crear'; Nombre = $Arg.Nombre; Categoria = $Arg.Categoria; Dominios = $doms; Dias = $Arg.Dias; Clave = $Arg.Clave; Lista = $lista }
+    if ($lista) { $null = Marcar-ListaSincronizada $lista }
     $Sync.Datos = $r
     if ($r -and $r.Ok) {
-        Log ('   Candado puesto: ' + $Arg.Nombre + ' (' + @($Arg.Dominios).Count + ' páginas).')
+        Log ('   Candado puesto: ' + $Arg.Nombre + ' (' + $doms.Count + ' páginas' + $(if ($lista) { ' + la lista completa' } else { '' }) + ').')
         Log '   Si alguien las desbloquea a mano, se vuelven a bloquear solas en menos de un minuto, aunque el programa esté cerrado.'
         Paso 'Listo! Candado puesto' 100
     } else {
@@ -4463,6 +4585,7 @@ function Cargar-Bloqueo { $null = Iniciar-Tarea $tListaBloqueo @{ Listas = $List
 $script:WebsBloqueadas = @()
 function Llenar-Bloqueo {
     $script:WebsBloqueadas = @(@($Sync.Datos) | Where-Object { $_ })
+    if ($Sync.Grandes) { $script:Grandes = $Sync.Grandes }
     Leer-CandadosUI
     Filtrar-Webs
 }
@@ -4482,6 +4605,8 @@ function Filtrar-Webs {
     } else {
         # categoría recomendada: las que faltan bloquear vienen marcadas
         $ya = @{}; foreach ($d in $script:WebsBloqueadas) { $ya[[string]$d] = 1 }
+        # Primera fila: la lista completa (miles de páginas, en una sola fila)
+        if (-not $q -and $UrlListasUI.ContainsKey($script:VistaWeb)) { $items += , (Item-ListaGrande $script:VistaWeb) }
         foreach ($d in $ListasRapidas[$script:VistaWeb]) {
             if ($q -and ([string]$d).ToLower().IndexOf($q) -lt 0) { continue }
             if ($ya.ContainsKey($d)) { $items += , (Item-Web $d $mapa) }
@@ -4498,7 +4623,7 @@ function Actualizar-BotonWebs {
     if ($script:VistaWeb -ne '') {
         $ya = @{}; foreach ($d in $script:WebsBloqueadas) { $ya[[string]$d] = 1 }
         $marc = @(Lista-Marcadas $listaWebs)
-        $sin = @($marc | Where-Object { -not $ya.ContainsKey([string]$_) })
+        $sin = @($marc | Where-Object { -not (Esta-Bloqueada ([string]$_) $ya) })
         if ($marc.Count -eq 0 -or $sin.Count -gt 0) { $t = 'Bloquear las marcadas' }
     }
     if ($btnDesbloquear.Text -ne $t) { $btnDesbloquear.Text = $t; $btnDesbloquear.Invalidate() }
@@ -4552,11 +4677,29 @@ $btnDesbloquear.Add_Click({
     if ($script:VistaWeb -ne '') {
         # En una categoría: si hay marcadas sin bloquear, se bloquean; si todas las marcadas ya están bloqueadas, se desbloquean
         $ya = @{}; foreach ($d in $script:WebsBloqueadas) { $ya[[string]$d] = 1 }
-        $sel = @(@(Lista-Marcadas $listaWebs) | Where-Object { -not $ya.ContainsKey([string]$_) })
-        if ($sel.Count -gt 0) { $null = Iniciar-Tarea $tBloquear @($sel) { Cargar-Bloqueo }; return }
+        $sin = @(@(Lista-Marcadas $listaWebs) | Where-Object { -not (Esta-Bloqueada ([string]$_) $ya) })
+        if ($sin.Count -gt 0) {
+            $script:ListaOn = $null
+            $esp = @($sin | Where-Object { ([string]$_).StartsWith('@lista:') })
+            $sel = @($sin | Where-Object { -not ([string]$_).StartsWith('@lista:') })
+            if ($esp.Count -gt 0) { $script:ListaOn = ([string]$esp[0]).Substring(7) }
+            if ($sel.Count -gt 0) { $null = Iniciar-Tarea $tBloquear @($sel) { Seguir-ListaGrande $true } }
+            else { Seguir-ListaGrande $true }
+            return
+        }
     }
-    $sel = Lista-Marcadas $listaWebs
+    $sel = @(Lista-Marcadas $listaWebs)
     if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá las páginas que quieras desbloquear.'; return }
+    # La fila "Lista completa" se desbloquea aparte
+    $script:ListaOff = $null
+    $esp = @($sel | Where-Object { ([string]$_).StartsWith('@lista:') })
+    if ($esp.Count -gt 0) {
+        $catL = ([string]$esp[0]).Substring(7)
+        if (Cat-ConCandado $catL) { Mostrar-Aviso ('La lista completa de ' + $NombresCat[$catL] + ' tiene candado (🔒) y no se puede desbloquear.' + "`n`n" + 'Para sacar un candado, tocá "Candados".'); return }
+        $script:ListaOff = $catL
+        $sel = @($sel | Where-Object { -not ([string]$_).StartsWith('@lista:') })
+        if ($sel.Count -eq 0) { Pedir-Clave ('Para desbloquear la lista completa de ' + $NombresCat[$catL] + ' hace falta la contraseña.') { Seguir-ListaGrande $false }; return }
+    }
     $mapa = Mapa-Candados
     $trab = @($sel | Where-Object { $mapa.ContainsKey(([string]$_).ToLower()) })
     if ($trab.Count -gt 0) {
@@ -4564,12 +4707,12 @@ $btnDesbloquear.Add_Click({
         if ($sel.Count -eq 0) { Mostrar-Aviso ('Las páginas marcadas tienen candado (🔒) y no se pueden desbloquear así.' + "`n`n" + 'Para sacar un candado, tocá "Candados".'); return }
         $script:SelWebs = $sel
         Mostrar-Confirmacion ([string]$trab.Count + ' de las páginas marcadas tienen candado (🔒) y van a seguir bloqueadas.' + "`n`n" + '¿Desbloquear las otras ' + $sel.Count + '?') 'Sí, desbloquear' {
-            Pedir-Clave ('Para desbloquear ' + $script:SelWebs.Count + ' páginas hace falta la contraseña.') { $null = Iniciar-Tarea $tDesbloquear $script:SelWebs { Cargar-Bloqueo } }
+            Pedir-Clave ('Para desbloquear ' + $script:SelWebs.Count + ' páginas hace falta la contraseña.') { $null = Iniciar-Tarea $tDesbloquear $script:SelWebs { Seguir-ListaGrande $false } }
         }
         return
     }
     $script:SelWebs = $sel
-    Pedir-Clave ('Para desbloquear ' + $sel.Count + ' páginas hace falta la contraseña.') { $null = Iniciar-Tarea $tDesbloquear $script:SelWebs { Cargar-Bloqueo } }
+    Pedir-Clave ('Para desbloquear ' + $sel.Count + ' páginas hace falta la contraseña.') { $null = Iniciar-Tarea $tDesbloquear $script:SelWebs { Seguir-ListaGrande $false } }
 })
 $btnTodasWebs.Add_Click({ Lista-MarcarTodas $listaWebs; Actualizar-BotonWebs })
 $listaWebs.Tag.AlCambiar = { param($it) Actualizar-BotonWebs }
@@ -5441,17 +5584,53 @@ foreach ($b in @($script:EstBtn.Keys)) {
 # ==========================================================
 #   Candados: trabar páginas por días o con su propia contraseña
 # ==========================================================
+$NombresCat = @{ redes = 'Redes'; videos = 'Videos'; apuestas = 'Apuestas'; adultos = 'Adultos' }
 $ArchCandadosUI = [System.IO.Path]::Combine($env:ProgramData, 'OptimizadorPC\guardian\candados.json')
 $script:CandadosAct = @()
 function Fecha-Candado($c) {
     if (-not $c.Hasta) { return $null }
     try { return [DateTime]::Parse([string]$c.Hasta, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } catch { return $null }
 }
+$script:CandT = $null; $script:CandRaw = @(); $script:MapaCand = $null
 function Leer-CandadosUI {
-    $r = @()
-    if (Test-Path -LiteralPath $ArchCandadosUI) { try { $j = [System.IO.File]::ReadAllText($ArchCandadosUI) | ConvertFrom-Json; $r = @($j | Where-Object { $_ -and $_.Id }) } catch {} }
+    # Solo se vuelve a leer si el archivo cambió (puede tener miles de páginas)
+    $t = $null; if (Test-Path -LiteralPath $ArchCandadosUI) { $t = (Get-Item -LiteralPath $ArchCandadosUI).LastWriteTimeUtc }
+    if ($t -ne $script:CandT) {
+        $r = @()
+        if ($t) { try { $j = [System.IO.File]::ReadAllText($ArchCandadosUI) | ConvertFrom-Json; $r = @($j | Where-Object { $_ -and $_.Id }) } catch {} }
+        $script:CandRaw = $r; $script:CandT = $t
+    }
     $ahora = [DateTime]::Now
-    $script:CandadosAct = @($r | Where-Object { $v = Fecha-Candado $_; ($v -and $v -gt $ahora) -or $_.Hash })
+    $act = @($script:CandRaw | Where-Object { $v = Fecha-Candado $_; ($v -and $v -gt $ahora) -or $_.Hash })
+    if ($act.Count -ne @($script:CandadosAct).Count -or $null -eq $script:MapaCand -or $t -ne $script:MapaT) { $script:MapaCand = $null; $script:MapaT = $t }
+    $script:CandadosAct = $act
+}
+function Cat-ConCandado([string]$cat) {
+    foreach ($c in @($script:CandadosAct)) { if ([string]$c.Categoria -eq $cat -or ([string]$c.Nombre).ToLower() -eq $cat) { return $true } }
+    return $false
+}
+$UrlListasUI = @{ adultos = 76800; apuestas = 6700 }
+$script:Grandes = @{}
+function Esta-Bloqueada([string]$d, $ya) {
+    if ($d.StartsWith('@lista:')) { $g = $script:Grandes[$d.Substring(7)]; return [bool]($g -and $g.On) }
+    return $ya.ContainsKey($d)
+}
+function Item-ListaGrande([string]$cat) {
+    $g = $script:Grandes[$cat]
+    $n = $UrlListasUI[$cat]; if ($g -and $g.N -gt 0) { $n = $g.N }
+    $t = 'Lista completa: ' + ('{0:N0}' -f $n) + ' páginas más (se actualiza sola cada semana)'
+    if ($g -and $g.On) {
+        if (Cat-ConCandado $cat) { $c = @($script:CandadosAct | Where-Object { [string]$_.Categoria -eq $cat -or ([string]$_.Nombre).ToLower() -eq $cat })[0]; return @{ T = $t; E = ('🔒 ' + (Texto-Candado $c)); C = $cAcentoSuave; M = $false; D = ('@lista:' + $cat) } }
+        return @{ T = $t; E = 'Bloqueada'; C = $cAmarillo; M = $false; D = ('@lista:' + $cat) }
+    }
+    return @{ T = $t; E = 'Sin bloquear'; C = $cTexto2; M = $true; D = ('@lista:' + $cat) }
+}
+# Después de bloquear/desbloquear páginas sueltas, sigue con la lista completa si estaba marcada
+function Seguir-ListaGrande([bool]$on) {
+    $cat = $null
+    if ($on) { $cat = $script:ListaOn; $script:ListaOn = $null } else { $cat = $script:ListaOff; $script:ListaOff = $null }
+    if ($cat) { $null = Iniciar-Tarea $tListaGrande @{ Cat = $cat; On = $on; Nombre = $NombresCat[$cat] } { Cargar-Bloqueo } }
+    else { Cargar-Bloqueo }
 }
 function Texto-Candado($c) {
     $v = Fecha-Candado $c
@@ -5459,8 +5638,10 @@ function Texto-Candado($c) {
     return 'Con contraseña'
 }
 function Mapa-Candados {
+    if ($null -ne $script:MapaCand) { return $script:MapaCand }
     $m = @{}
     foreach ($c in @($script:CandadosAct)) { foreach ($d in @($c.Dominios)) { if ($d) { $m[([string]$d).ToLower()] = $c } } }
+    $script:MapaCand = $m
     return $m
 }
 function Item-Web([string]$d, $mapa) {
@@ -5583,7 +5764,6 @@ function Mostrar-Cand([string]$modo) {
     $capaCand.Visible = $true; $capaCand.BringToFront()
     if (-not $esLista) { [void]$txtCand1.Focus() }
 }
-$NombresCat = @{ redes = 'Redes'; videos = 'Videos'; apuestas = 'Apuestas'; adultos = 'Adultos' }
 $btnCandados.Add_Click({ Mostrar-Cand 'lista' })
 $btnCandCerrar.Add_Click({ $capaCand.Visible = $false })
 $btnCandNuevo.Add_Click({ Mostrar-Cand 'nuevo' })

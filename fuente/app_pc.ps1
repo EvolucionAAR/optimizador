@@ -1618,7 +1618,7 @@ $tDetectarJuegos = {
     Log ''
     Paso 'Buscando tus juegos de Steam, Epic y Riot' -1
     $encontrados = New-Object System.Collections.ArrayList
-    $malo = 'unins|crash|setup|redist|vc_|vcredist|dxsetup|helper|report|launcher|update|installer|dotnet|cefprocess|easyanticheat|battleye|ue4prereq|uninstall'
+    $malo = 'unins|crash|setup|redist|vc_|vcredist|dxsetup|helper|report|launcher|update|installer|dotnet|cefprocess|easyanticheat|battleye|ue4prereq|uninstall|editor|unittest|vconsole|console|server|benchmark|config|tool|sdk|compiler|webhelper|overlay|^ai\.exe$'
     function Mejor-Exe([string]$dir) {
         $ex = @(Get-ChildItem -LiteralPath $dir -Filter '*.exe' -Recurse -Depth 3 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $malo })
         if ($ex.Count -eq 0) { return $null }
@@ -1634,9 +1634,11 @@ $tDetectarJuegos = {
             foreach ($acf in @(Get-ChildItem -LiteralPath ([System.IO.Path]::Combine($l, 'steamapps')) -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
                 $t = [System.IO.File]::ReadAllText($acf.FullName)
                 if ($t -match '"installdir"\s+"([^"]+)"') {
-                    $dir = [System.IO.Path]::Combine($l, 'steamapps\common', $matches[1])
-                    if ($matches[1] -match 'Steamworks|Redist|Proton|SteamVR') { continue }
-                    if (Test-Path -LiteralPath $dir) { $e = Mejor-Exe $dir; if ($e) { [void]$encontrados.Add($e); Log ('   Steam: ' + [System.IO.Path]::GetFileNameWithoutExtension($e)) } }
+                    $carp = $matches[1]
+                    if ($carp -match '(?i)Steamworks|Redist|Proton|SteamVR|SDK|Dedicated Server|Soundtrack|Runtime|Wallpaper Engine|Source Filmmaker|Tools') { continue }
+                    if ($t -match '"name"\s+"([^"]+)"' -and $matches[1] -match '(?i)SDK|Dedicated Server|Soundtrack|Redistributable|Runtime|Tools|Editor|Demo$') { continue }
+                    $dir = [System.IO.Path]::Combine($l, 'steamapps\common', $carp)
+                    if (Test-Path -LiteralPath $dir) { $e = Mejor-Exe $dir; if ($e) { [void]$encontrados.Add($e); Log ('   Steam: ' + $carp) } }
                 }
             }
         }
@@ -1909,7 +1911,7 @@ $fSub = New-Object System.Drawing.Font('Segoe UI Semibold', 11.5)
 $fTitulo = New-Object System.Drawing.Font('Segoe UI Light', 18)
 $fGrande = New-Object System.Drawing.Font('Segoe UI Semibold', 17)
 $fEnorme = New-Object System.Drawing.Font('Segoe UI Semibold', 30)
-$fLog = New-Object System.Drawing.Font('Consolas', 10)
+$fLog = New-Object System.Drawing.Font('Consolas', 9)
 $fIconos = $null
 try {
     $hay = (New-Object System.Drawing.Text.InstalledFontCollection).Families | Where-Object { $_.Name -eq 'Segoe MDL2 Assets' }
@@ -2816,11 +2818,11 @@ $lblPaso = New-Texto 'Elegí una opción del menú de arriba a la izquierda.' 0 
 $cabezaAct.Controls.Add($lblPaso)
 $lblRegistro = New-Texto 'Detalle' 0 160 48 20 $fChica $cTexto2
 $cabezaAct.Controls.Add($lblRegistro)
-$btnCopiar = New-Boton 'Copiar detalle' 120 24
+$btnCopiar = New-Boton 'Copiar' 76 24
 $btnCopiar.Font = $fChica
 $btnCopiar.Location = New-Object System.Drawing.Point(280, 156)
 $cabezaAct.Controls.Add($btnCopiar)
-$btnCancelar = New-Boton 'Cancelar' 84 24
+$btnCancelar = New-Boton 'Cancelar' 80 24
 $btnCancelar.Font = $fChica
 $btnCancelar.Location = New-Object System.Drawing.Point(170, 156)
 $btnCancelar.Visible = $false
@@ -2841,7 +2843,7 @@ function Ajustar-Tamanos {
     $resto = $form.ClientSize.Width
     $estadoBar.Visible = ($form.ClientSize.Height -ge 760)
     if ($lateral.Visible) { Ubicar-Menu }
-    $actividad.Width = [Math]::Max(270, [int]($resto * 0.29))
+    $actividad.Width = [Math]::Max(285, [int]($resto * 0.31))
     $ancho = $actividad.Width - $actividad.Padding.Left - $actividad.Padding.Right
     $barra.Width = $ancho
     $lblPaso.Width = $ancho
@@ -3713,7 +3715,7 @@ function Dibujar-Progreso {
         $relleno.Left = $script:Marquesina - 180
         $lblPct.Text = '...'
         $lblFalta.Text = 'Trabajando'
-        $lblTiempo.Text = $lleva + '   ·   esta parte no se puede medir en porcentaje'
+        $lblTiempo.Text = $lleva + '   ·   sin porcentaje'
     }
 }
 
@@ -4158,7 +4160,47 @@ $aGrandes.No.Add_Click({
 # --- Gaming ---
 $btnGamingSi.Add_Click({ $null = Iniciar-Tarea $tModoGaming 'on' })
 $btnGamingNo.Add_Click({ $null = Iniciar-Tarea $tModoGaming 'off' })
-function Cargar-Juegos { $null = Iniciar-Tarea $tJuegos @($script:Datos.Juegos) { Llenar-Juegos } }
+$script:CacheIco = @{}
+function Icono-Archivo([string]$ruta) {
+    if ($script:CacheIco.ContainsKey($ruta)) { return $script:CacheIco[$ruta] }
+    $bmp = $null
+    try { $i = [System.Drawing.Icon]::ExtractAssociatedIcon($ruta); if ($i) { $bmp = $i.ToBitmap(); $i.Dispose() } } catch {}
+    $script:CacheIco[$ruta] = $bmp
+    return $bmp
+}
+# Carpeta del juego (para no tener el mismo juego dos veces)
+function Clave-Juego([string]$ruta) {
+    $r = [string]$ruta
+    $m = [regex]::Match($r, '(?i)^(.*?\\steamapps\\common\\[^\\]+)')
+    if ($m.Success) { return $m.Groups[1].Value.ToLower() }
+    $m = [regex]::Match($r, '(?i)^(.*?\\(Epic Games|Riot Games)\\[^\\]+)')
+    if ($m.Success) { return $m.Groups[1].Value.ToLower() }
+    return $r.ToLower()
+}
+function Nombre-Juego([string]$ruta) {
+    $m = [regex]::Match($ruta, '(?i)\\(steamapps\\common|Epic Games|Riot Games)\\([^\\]+)')
+    if ($m.Success) { return $m.Groups[2].Value }
+    $n = [System.IO.Path]::GetFileNameWithoutExtension($ruta)
+    if ($n.Length -le 4) { $p = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($ruta)); if ($p) { return $p } }
+    return $n
+}
+# Si el mismo juego quedó dos veces, se deja el .exe real (el que está más adentro de la carpeta)
+function Limpiar-JuegosRepetidos {
+    $porClave = @{}
+    foreach ($r in @($script:Datos.Juegos)) {
+        $k = Clave-Juego $r
+        if ($porClave.ContainsKey($k)) {
+            if (($r.Split('\').Count) -gt ($porClave[$k].Split('\').Count)) { $porClave[$k] = $r }
+        } else { $porClave[$k] = $r }
+    }
+    $quedan = @($script:Datos.Juegos | Where-Object { $porClave[(Clave-Juego $_)] -eq $_ -and ([System.IO.Path]::GetFileName($_) -notmatch '(?i)unittest|vconsole|editor|dedicated|server|benchmark') } | Select-Object -Unique)
+    if ($quedan.Count -ne @($script:Datos.Juegos).Count) {
+        $script:Datos.Juegos.Clear()
+        foreach ($r in $quedan) { [void]$script:Datos.Juegos.Add($r) }
+        Guardar-Datos
+    }
+}
+function Cargar-Juegos { Limpiar-JuegosRepetidos; $null = Iniciar-Tarea $tJuegos @($script:Datos.Juegos) { Llenar-Juegos } }
 function Llenar-Juegos {
     $items = @()
     foreach ($j in @($Sync.Datos)) {
@@ -4166,7 +4208,8 @@ function Llenar-Juegos {
         $e = 'Optimizado'; $c = $cVerde
         if (-not ($j.Gpu -and $j.Pri)) { $e = 'Sin optimizar'; $c = $cAmarillo }
         if (-not $j.Existe) { $e = 'No se encuentra'; $c = $cRojo }
-        $items += , @{ T = ([System.IO.Path]::GetFileNameWithoutExtension($j.R) + '   ·   ' + [System.IO.Path]::GetDirectoryName($j.R)); E = $e; C = $c; M = $false; D = $j }
+        $ico = $null; if ($j.Existe) { $ico = Icono-Archivo $j.R }
+        $items += , @{ T = ((Nombre-Juego $j.R) + '   ·   ' + [System.IO.Path]::GetDirectoryName($j.R)); E = $e; C = $c; M = $false; D = $j; Ico = $ico }
     }
     Lista-Poner $aJuegos.Lista $items
 }
@@ -4924,7 +4967,8 @@ $btnMiRed.Add_Click({
 $aJuegos.Si.Add_Click({
     $null = Iniciar-Tarea $tDetectarJuegos $null {
         $nuevos = @()
-        foreach ($f in @($Sync.Datos)) { if ($f -and -not ($script:Datos.Juegos -contains $f)) { [void]$script:Datos.Juegos.Add($f); $nuevos += $f } }
+        $claves = @{}; foreach ($r in @($script:Datos.Juegos)) { $claves[(Clave-Juego $r)] = 1 }
+        foreach ($f in @($Sync.Datos)) { if ($f -and -not $claves.ContainsKey((Clave-Juego $f))) { [void]$script:Datos.Juegos.Add($f); $claves[(Clave-Juego $f)] = 1; $nuevos += $f } }
         Guardar-Datos
         if ($nuevos.Count -gt 0) { $null = Iniciar-Tarea $tJuegoCambiar @{ Rutas = $nuevos; On = $true } { Cargar-Juegos } }
         else { Cargar-Juegos }
@@ -4990,7 +5034,7 @@ $reloj.Add_Tick({
     $l = $null
     $hubo = $false
     while ($Sync.Cola.TryDequeue([ref]$l)) { Lista-Log $txtLog $l; $hubo = $true }
-    if ($hubo) { Lista-AlFinal $txtLog; $btnCopiar.Text = 'Copiar detalle' }
+    if ($hubo) { Lista-AlFinal $txtLog; $btnCopiar.Text = 'Copiar' }
     if ($Sync.Ocupado) { $relleno.BackColor = $cAcento }
     if ($btnCancelar.Visible -ne [bool]$Sync.Ocupado) { $btnCancelar.Visible = [bool]$Sync.Ocupado }
     Dibujar-Progreso
@@ -5067,7 +5111,7 @@ $DescBotones = [ordered]@{
     'Probar mi conexión' = 'Mide la velocidad de bajada, de subida y el ping de tu internet.'
     'Actualizar lista' = 'Vuelve a revisar y muestra la lista al día.'
     'Marcar todas' = 'Marca todos los elementos de la lista de una vez.'
-    'Copiar detalle' = 'Copia lo que pasó en el registro, por si lo querés mandar o guardar.'
+    'Copiar' = 'Copia lo que pasó en el registro, por si lo querés mandar o guardar.'
     'Cerrar marcados' = 'Cierra los programas que marcaste para liberar memoria.'
     'Liberar memoria (sin cerrar nada)' = 'Le pide a cada programa que suelte la memoria que no está usando, sin cerrarlo.'
     'Sacar del arranque' = 'Los programas marcados dejan de abrirse solos al prender la PC.'

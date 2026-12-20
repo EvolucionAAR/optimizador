@@ -1,4 +1,4 @@
-- Todo más compacto: entra mucho más en cada sección
-- Buscador en todas las listas (juegos, programas, apps, etc.)
-- Los juegos muestran su icono
-- Arreglado el botón "Copiar detalle"
+- Mis juegos: ahora sí se ven los iconos
+- Nombres reales de los juegos y sin repetidos
+- La búsqueda ya no agrega herramientas que no son juegos
+- Panel de la derecha: nada se tapa ni se corta

@@ -1891,7 +1891,7 @@ $fSub = New-Object System.Drawing.Font('Segoe UI Semibold', 11.5)
 $fTitulo = New-Object System.Drawing.Font('Segoe UI Semibold', 15)
 $fGrande = New-Object System.Drawing.Font('Segoe UI Semibold', 17)
 $fEnorme = New-Object System.Drawing.Font('Segoe UI Semibold', 30)
-$fLog = New-Object System.Drawing.Font('Consolas', 10)
+$fLog = New-Object System.Drawing.Font('Consolas', 9)
 $fIconos = $null
 try {
     $hay = (New-Object System.Drawing.Text.InstalledFontCollection).Families | Where-Object { $_.Name -eq 'Segoe MDL2 Assets' }
@@ -2687,7 +2687,7 @@ $lblPaso = New-Texto 'Elegí una opción del menú de arriba a la izquierda.' 0 
 $cabezaAct.Controls.Add($lblPaso)
 $lblRegistro = New-Texto 'Detalle' 0 160 48 20 $fChica $cTexto2
 $cabezaAct.Controls.Add($lblRegistro)
-$btnCopiar = New-Boton 'Copiar detalle' 120 24
+$btnCopiar = New-Boton 'Copiar' 76 24
 $btnCopiar.Font = $fChica
 $btnCopiar.Location = New-Object System.Drawing.Point(280, 156)
 $cabezaAct.Controls.Add($btnCopiar)
@@ -2707,7 +2707,7 @@ function Ajustar-Tamanos {
     $resto = $form.ClientSize.Width
     $estadoBar.Visible = ($form.ClientSize.Height -ge 760)
     if ($lateral.Visible) { Ubicar-Menu }
-    $actividad.Width = [Math]::Max(270, [int]($resto * 0.29))
+    $actividad.Width = [Math]::Max(285, [int]($resto * 0.31))
     $ancho = $actividad.Width - $actividad.Padding.Left - $actividad.Padding.Right
     $barra.Width = $ancho
     $lblPaso.Width = $ancho
@@ -3518,7 +3518,7 @@ function Dibujar-Progreso {
         $relleno.Left = $script:Marquesina - 180
         $lblPct.Text = '...'
         $lblFalta.Text = 'Trabajando'
-        $lblTiempo.Text = $lleva + '   ·   esta parte no se puede medir en porcentaje'
+        $lblTiempo.Text = $lleva + '   ·   sin porcentaje'
     }
 }
 
@@ -4664,7 +4664,7 @@ $reloj.Add_Tick({
     $l = $null
     $hubo = $false
     while ($Sync.Cola.TryDequeue([ref]$l)) { Lista-Log $txtLog $l; $hubo = $true }
-    if ($hubo) { Lista-AlFinal $txtLog; $btnCopiar.Text = 'Copiar detalle' }
+    if ($hubo) { Lista-AlFinal $txtLog; $btnCopiar.Text = 'Copiar' }
     if ($Sync.Ocupado) { $relleno.BackColor = $cAcento }
     Dibujar-Progreso
     Actualizar-Conc
@@ -4762,7 +4762,7 @@ $DescBotones = [ordered]@{
     'Reiniciar celular' = 'Reinicia el celular para que se apliquen los cambios que lo necesitan.'
     'Actualizar lista' = 'Vuelve a revisar el celular y muestra la lista al día.'
     'Marcar todas' = 'Marca todos los elementos de la lista de una vez.'
-    'Copiar detalle' = 'Copia lo que pasó en el registro, por si lo querés mandar o guardar.'
+    'Copiar' = 'Copia lo que pasó en el registro, por si lo querés mandar o guardar.'
     'Cerrar marcadas' = 'Cierra las apps marcadas para liberar memoria del celular.'
     'Cerrar todas las apps' = 'Cierra todas las apps abiertas del celular.'
     'Modo rendimiento' = 'Los juegos marcados se abren siempre en modo rendimiento: más FPS, gastan más batería.'

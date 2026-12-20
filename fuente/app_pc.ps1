@@ -455,7 +455,7 @@ if (Test-Path -LiteralPath $ped) {
             $p = [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json
             if ($p.Tipo -eq 'crear') {
                 $doms = @(@($p.Dominios) | ForEach-Object { ([string]$_).Trim().ToLower() } | Where-Object { $_ -match '^[a-z0-9][a-z0-9\.\-]*\.[a-z]{2,}$' } | Select-Object -Unique)
-                $n = New-Object PSObject -Property ([ordered]@{ Id = [guid]::NewGuid().ToString('N'); Nombre = [string]$p.Nombre; Dominios = $doms; Hasta = $null; Sal = $null; Hash = $null; Creado = $ahora.ToString('o') })
+                $n = New-Object PSObject -Property ([ordered]@{ Id = [guid]::NewGuid().ToString('N'); Nombre = [string]$p.Nombre; Categoria = [string]$p.Categoria; Dominios = $doms; Hasta = $null; Sal = $null; Hash = $null; Creado = $ahora.ToString('o') })
                 if ([int]$p.Dias -gt 0) { $n.Hasta = $ahora.AddDays([int]$p.Dias).ToString('o') }
                 if ([string]$p.Clave) { $n.Sal = [guid]::NewGuid().ToString('N'); $n.Hash = Hash $n.Sal ([string]$p.Clave) }
                 if ($doms.Count -eq 0) { $r.Msg = 'vacio' }
@@ -468,6 +468,13 @@ if (Test-Path -LiteralPath $ped) {
                 elseif ($v -and $v -gt $ahora) { $r.Msg = 'tiempo' }
                 elseif ($c.Hash -and (Hash ([string]$c.Sal) ([string]$p.Clave)) -ne [string]$c.Hash) { $r.Msg = 'clave' }
                 else { $cand = @($cand | Where-Object { $_.Id -ne $p.Id }); $cambio = $true; $r.Ok = $true }
+            } elseif ($p.Tipo -eq 'sumar') {
+                # Agregar paginas a un candado (solo lo hace mas fuerte, no hace falta contrasena)
+                $c = @($cand | Where-Object { $_.Id -eq $p.Id })[0]
+                if ($c) {
+                    $nuevos = @(@($c.Dominios) + @(@($p.Dominios) | ForEach-Object { ([string]$_).Trim().ToLower() } | Where-Object { $_ -match '^[a-z0-9][a-z0-9\.\-]*\.[a-z]{2,}$' }) | Select-Object -Unique)
+                    $c.Dominios = $nuevos; $cambio = $true; $r.Ok = $true
+                } else { $r.Msg = 'nohay' }
             } elseif ($p.Tipo -eq 'actualizar') {
                 # Solo se acepta un guardian nuevo si no hay ningun candado puesto
                 if ($cand.Count -eq 0 -and [string]$p.Codigo) {
@@ -1131,7 +1138,35 @@ $tDesbloquear = {
 }
 $tListaBloqueo = {
     # Si hay candados y alguien borró la tarea que los cuida, se vuelve a crear
-    if (@(Leer-Candados).Count -gt 0) { Instalar-Guardian }
+    $cands = @(Leer-Candados)
+    if ($cands.Count -gt 0) {
+        Instalar-Guardian
+        # Si una categoría con candado tiene páginas nuevas, se bloquean y entran al mismo candado
+        $porCat = @{}
+        foreach ($c in $cands) {
+            $cat = [string]$c.Categoria; if (-not $cat) { $cat = ([string]$c.Nombre).ToLower() }
+            if (-not ($Arg -and $Arg.Listas -and $Arg.Listas.ContainsKey($cat))) { continue }
+            if (-not $porCat.ContainsKey($cat)) { $porCat[$cat] = New-Object System.Collections.ArrayList }
+            [void]$porCat[$cat].Add($c)
+        }
+        foreach ($cat in @($porCat.Keys)) {
+            $tiene = @{}
+            foreach ($c in $porCat[$cat]) { foreach ($d in @($c.Dominios)) { $tiene[([string]$d).ToLower()] = 1 } }
+            $faltan = @(@($Arg.Listas[$cat]) | Where-Object { -not $tiene.ContainsKey($_) })
+            if ($faltan.Count -eq 0) { continue }
+            Bloquear-Dominios $faltan 'OptimizadorPC'
+            $c = $porCat[$cat][0]
+            $r = Enviar-Pedido @{ Tipo = 'sumar'; Id = [string]$c.Id; Dominios = $faltan }
+            if (-not ($r -and $r.Ok)) {
+                # Guardián de una versión anterior: se pone otro candado hasta la misma fecha
+                $v = $null; try { $v = [DateTime]::Parse([string]$c.Hasta, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } catch {}
+                if ($v -and $v -gt [DateTime]::Now) {
+                    $dias = [int][Math]::Ceiling(($v - [DateTime]::Now).TotalDays)
+                    $null = Enviar-Pedido @{ Tipo = 'crear'; Nombre = [string]$c.Nombre; Categoria = $cat; Dominios = $faltan; Dias = $dias; Clave = '' }
+                }
+            }
+        }
+    }
     $Sync.Datos = Dominios-Bloqueados 'OptimizadorPC'
 }
 $tCandadoCrear = {
@@ -1142,7 +1177,7 @@ $tCandadoCrear = {
     Bloquear-Dominios @($Arg.Dominios) 'OptimizadorPC'
     Activar-Ajuste 'doh'
     Paso 'Guardando el candado (puede tardar hasta un minuto)' 65
-    $r = Enviar-Pedido @{ Tipo = 'crear'; Nombre = $Arg.Nombre; Dominios = @($Arg.Dominios); Dias = $Arg.Dias; Clave = $Arg.Clave }
+    $r = Enviar-Pedido @{ Tipo = 'crear'; Nombre = $Arg.Nombre; Categoria = $Arg.Categoria; Dominios = @($Arg.Dominios); Dias = $Arg.Dias; Clave = $Arg.Clave }
     $Sync.Datos = $r
     if ($r -and $r.Ok) {
         Log ('   Candado puesto: ' + $Arg.Nombre + ' (' + @($Arg.Dominios).Count + ' páginas).')
@@ -3565,7 +3600,7 @@ $sub.Controls.Add((Reg $btnBloquear 'der'))
 $lblDetectadas = New-Texto $TextoAyudaWeb 0 0 400 22 $fDesc $cTexto2
 $sub.Controls.Add((Reg $lblDetectadas 'full'))
 $sub.Controls.Add((New-Texto 'Ver:' 0 68 50 32 $fDesc $cTexto2))
-$ListasRapidas = @{ redes = @('facebook.com', 'instagram.com', 'tiktok.com', 'x.com', 'twitter.com', 'snapchat.com', 'reddit.com'); videos = @('youtube.com', 'twitch.tv', 'netflix.com', 'kick.com'); apuestas = @('bet365.com', 'betano.com', 'codere.com', 'bplay.bet.ar', 'stake.com'); adultos = @('pornhub.com', 'xvideos.com', 'xvideos.es', 'xvideos2.com', 'xnxx.com', 'xnxx.es', 'xhamster.com', 'xhamster.desi', 'redtube.com', 'youporn.com', 'tube8.com', 'spankbang.com', 'eporner.com', 'txxx.com', 'hclips.com', 'porn.com', 'beeg.com', 'tnaflix.com', 'empflix.com', 'drtuber.com', 'sunporno.com', 'motherless.com', 'pornhd.com', 'porntrex.com', 'youjizz.com', 'thumbzilla.com', '4tube.com', 'porntube.com', 'fuq.com', 'hqporner.com', 'daftsex.com', 'cumlouder.com', 'brazzers.com', 'onlyfans.com', 'fansly.com', 'chaturbate.com', 'stripchat.com', 'bongacams.com', 'livejasmin.com', 'cam4.com', 'camsoda.com', 'myfreecams.com', 'rule34.xxx', 'e-hentai.org', 'nhentai.net', 'hanime.tv', '3movs.com', 'pornone.com', 'perfectgirls.net', 'noodlemagazine.com', 'faphouse.com', 'manyvids.com', 'clips4sale.com', 'erome.com', 'redgifs.com', 'imagefap.com', 'xxxbunker.com', 'pornpics.com', 'sxyprn.com', 'tktube.com') }
+$ListasRapidas = @{ redes = @('facebook.com', 'instagram.com', 'tiktok.com', 'x.com', 'twitter.com', 'snapchat.com', 'reddit.com', 'm.facebook.com', 'web.facebook.com', 'fb.com', 'mobile.twitter.com', 'threads.net', 'threads.com', 'pinterest.com', 'tumblr.com', 'bsky.app', '9gag.com', 'kwai.com', 'likee.video', 'bereal.com', 'vk.com', 'ifunny.co', 'tiktokv.com'); videos = @('youtube.com', 'm.youtube.com', 'youtu.be', 'twitch.tv', 'm.twitch.tv', 'netflix.com', 'kick.com', 'primevideo.com', 'disneyplus.com', 'max.com', 'hbomax.com', 'paramountplus.com', 'crunchyroll.com', 'dailymotion.com', 'vimeo.com', 'rumble.com', 'pluto.tv', 'mubi.com', 'vix.com'); apuestas = @('bet365.com', 'bet365.bet.ar', 'betano.com', 'betano.bet.ar', 'codere.com', 'codere.bet.ar', 'bplay.bet.ar', 'stake.com', 'stake.us', 'betsson.com', 'betsson.bet.ar', 'betwarrior.bet.ar', '1xbet.com', 'betway.com', 'bwin.com', 'williamhill.com', 'betfair.com', 'pokerstars.com', '888casino.com', '888sport.com', 'sportsbet.io', 'roobet.com', 'rollbit.com', 'bc.game', 'binomo.com', 'iqoption.com', 'olymptrade.com', 'pocketoption.com', 'quotex.io', 'expertoption.com', 'deriv.com'); adultos = @('pornhub.com', 'xvideos.com', 'xvideos.es', 'xvideos2.com', 'xnxx.com', 'xnxx.es', 'xhamster.com', 'xhamster.desi', 'redtube.com', 'youporn.com', 'tube8.com', 'spankbang.com', 'eporner.com', 'txxx.com', 'hclips.com', 'porn.com', 'beeg.com', 'tnaflix.com', 'empflix.com', 'drtuber.com', 'sunporno.com', 'motherless.com', 'pornhd.com', 'porntrex.com', 'youjizz.com', 'thumbzilla.com', '4tube.com', 'porntube.com', 'fuq.com', 'hqporner.com', 'daftsex.com', 'cumlouder.com', 'brazzers.com', 'onlyfans.com', 'fansly.com', 'chaturbate.com', 'stripchat.com', 'bongacams.com', 'livejasmin.com', 'cam4.com', 'camsoda.com', 'myfreecams.com', 'rule34.xxx', 'e-hentai.org', 'nhentai.net', 'hanime.tv', '3movs.com', 'pornone.com', 'perfectgirls.net', 'noodlemagazine.com', 'faphouse.com', 'manyvids.com', 'clips4sale.com', 'erome.com', 'redgifs.com', 'imagefap.com', 'xxxbunker.com', 'pornpics.com', 'sxyprn.com', 'tktube.com', 'pornhub.org', 'xhamster2.com', 'xhamster3.com', 'xhamsterlive.com', 'tubegalore.com', 'ixxx.com', 'pornmd.com', 'heavy-r.com', 'pornoxo.com', 'gotporn.com', 'vporn.com', 'nuvid.com', 'porn300.com', 'zbporn.com', 'anyporn.com', 'thisvid.com', 'camwhores.tv', 'flirt4free.com', 'streamate.com', 'jerkmate.com', 'fanvue.com', 'loyalfans.com', 'scrolller.com', 'gelbooru.com', 'rule34.paheal.net', 'f95zone.to', 'hentaihaven.xxx', 'hitomi.la') }
 $script:CatsMarcadas = @{}
 $botonesCat = @()
 $xc = 56
@@ -4424,7 +4459,7 @@ $btnPrueba.Add_Click({
         } else { $lblPing.Text = '-' }
     }
 })
-function Cargar-Bloqueo { $null = Iniciar-Tarea $tListaBloqueo $null { Llenar-Bloqueo } }
+function Cargar-Bloqueo { $null = Iniciar-Tarea $tListaBloqueo @{ Listas = $ListasRapidas } { Llenar-Bloqueo } }
 $script:WebsBloqueadas = @()
 function Llenar-Bloqueo {
     $script:WebsBloqueadas = @(@($Sync.Datos) | Where-Object { $_ })
@@ -5583,7 +5618,8 @@ $btnCandPoner.Add_Click({
     if ($txtCand1.Text -ne $txtCand2.Text) { $lblCandErr.Text = 'Las dos contraseñas no son iguales.'; return }
     if ($txtCand1.Text -and $txtCand1.Text.Length -lt 4) { $lblCandErr.Text = 'La contraseña tiene que tener al menos 4 caracteres.'; return }
     if ($dias -eq 0 -and -not $txtCand1.Text) { $lblCandErr.Text = 'Con "Sin fecha" hace falta una contraseña.'; return }
-    $arg = @{ Nombre = $nombre; Dominios = $doms; Dias = $dias; Clave = $txtCand1.Text }
+    $cat = $que; if ($que -eq 'marcadas') { $cat = '' }
+    $arg = @{ Nombre = $nombre; Categoria = $cat; Dominios = $doms; Dias = $dias; Clave = $txtCand1.Text }
     $capaCand.Visible = $false
     $null = Iniciar-Tarea $tCandadoCrear $arg {
         if (-not ($Sync.Datos -and $Sync.Datos.Ok)) { Mostrar-Aviso 'Las páginas quedaron bloqueadas, pero el candado no se pudo guardar. Probá de nuevo en un minuto.' }

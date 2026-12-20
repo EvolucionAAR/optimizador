@@ -1,1 +1,2 @@
-- Bloquear webs: ahora también se puede desbloquear desde Redes, Videos, Apuestas y Adultos
+- Categorías de páginas mucho más grandes
+- Si una categoría tiene candado, las páginas nuevas entran solas al candado

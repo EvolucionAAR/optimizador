@@ -2448,6 +2448,8 @@ function New-Pestanas($sec, [int]$y, [string[]]$nombres) {
         $sec.Controls.Add($sub)
         $null = Reg $sub 'full' 0 0
         $p.Paneles[$n] = $sub
+        if (-not $script:PanelesPestana) { $script:PanelesPestana = New-Object System.Collections.ArrayList }
+        [void]$script:PanelesPestana.Add($sub)
     }
     $ind.BringToFront()
     Pestana-Mostrar $p $nombres[0] $true
@@ -2463,6 +2465,7 @@ function Pestana-Mostrar($p, [string]$n, [bool]$silencio = $false) {
     $p.Actual = $n
     if (-not $silencio) {
         Aplicar-Layout
+        if ($script:DespListo) { Refrescar-Desplazables }
         if ($p.AlCambiar) { & $p.AlCambiar $n }
     }
 }
@@ -2834,7 +2837,7 @@ function Ajustar-Tamanos {
     $resto = $form.ClientSize.Width
     $estadoBar.Visible = ($form.ClientSize.Height -ge 760)
     if ($lateral.Visible) { Ubicar-Menu }
-    $actividad.Width = [Math]::Max(380, [int]($resto * 0.36))
+    $actividad.Width = [Math]::Max(300, [int]($resto * 0.34))
     $ancho = $actividad.Width - $actividad.Padding.Left - $actividad.Padding.Right
     $barra.Width = $ancho
     $lblPaso.Width = $ancho
@@ -2843,6 +2846,7 @@ function Ajustar-Tamanos {
     $btnCopiar.Left = $ancho - $btnCopiar.Width
     $btnCancelar.Left = $btnCopiar.Left - $btnCancelar.Width - 8
     Aplicar-Layout
+    if ($script:DespListo) { Refrescar-Desplazables }
     if ($capa.Visible) { $capa.Size = $form.ClientSize; Centrar-Capa }
     if ($capaColor.Visible) { $capaColor.Size = $form.ClientSize; $cardColor.Left = [int](($capaColor.Width - $cardColor.Width) / 2); $cardColor.Top = [int](($capaColor.Height - $cardColor.Height) / 2) }
 }
@@ -3738,19 +3742,19 @@ $capaColor = New-Object System.Windows.Forms.Panel
 $capaColor.BackColor = $cLogFondo
 $capaColor.Visible = $false
 $cardColor = New-Object System.Windows.Forms.Panel
-$cardColor.Size = New-Object System.Drawing.Size(420, 624)
+$cardColor.Size = New-Object System.Drawing.Size(668, 408)
 $cardColor.BackColor = $cPanel
 Doble-Buffer $cardColor
 $cardColor.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
 $capaColor.Controls.Add($cardColor)
-$cardColor.Controls.Add((New-Texto 'Apariencia: elegí el color' 24 20 372 28 $fSub $cTexto))
-$cardColor.Controls.Add((New-Texto 'Se cambia al instante y queda guardado para la próxima vez.' 24 48 372 22 $fChica $cTexto2))
+$cardColor.Controls.Add((New-Texto 'Apariencia: elegí el color' 24 20 620 28 $fSub $cTexto))
+$cardColor.Controls.Add((New-Texto 'Se cambia al instante y queda guardado para la próxima vez.' 24 48 620 22 $fChica $cTexto2))
 $muestras = @()
 $i = 0
 foreach ($nom in $Temas.Keys) {
     $m = New-Object System.Windows.Forms.Panel
     $m.Size = New-Object System.Drawing.Size(116, 100)
-    $m.Location = New-Object System.Drawing.Point((24 + ($i % 3) * 124), (82 + [Math]::Floor($i / 3) * 106))
+    $m.Location = New-Object System.Drawing.Point((24 + ($i % 5) * 124), (82 + [Math]::Floor($i / 5) * 106))
     $m.BackColor = $cPanel
     $m.Cursor = [System.Windows.Forms.Cursors]::Hand
     $m.Tag = $nom
@@ -3783,13 +3787,13 @@ foreach ($nom in $Temas.Keys) {
     $muestras += , $m
     $i++
 }
-$btnListoColor = New-Boton 'Listo' 372 44 $true
-$btnListoColor.Location = New-Object System.Drawing.Point(24, 562)
+$btnListoColor = New-Boton 'Listo' 620 44 $true
+$btnListoColor.Location = New-Object System.Drawing.Point(24, 346)
 
 # Opción: abrir siempre en pantalla completa (lo lee la pantalla de inicio al arrancar)
 $ArchivoVentana = [System.IO.Path]::Combine([Environment]::GetFolderPath('ApplicationData'), 'OptimizadorPC', 'ventana.txt')
-$cardColor.Controls.Add((New-Texto 'Abrir siempre en pantalla completa' 24 516 230 36 $fNegrita $cTexto))
-$segVentana = New-Segmentos $cardColor 262 517 @(@{ Texto = 'Sí'; Valor = 'max' }, @{ Texto = 'No'; Valor = 'normal' }) {
+$cardColor.Controls.Add((New-Texto 'Abrir siempre en pantalla completa' 24 298 230 36 $fNegrita $cTexto))
+$segVentana = New-Segmentos $cardColor 262 299 @(@{ Texto = 'Sí'; Valor = 'max' }, @{ Texto = 'No'; Valor = 'normal' }) {
     param($v)
     try {
         $dv = Split-Path -Parent $ArchivoVentana
@@ -5128,6 +5132,56 @@ foreach ($b in @($script:EstBtn.Keys)) {
         $b.Add_MouseDown({ $cartelDesc.Visible = $false })
     }
 }
+
+
+# ==========================================================
+#   Pestañas que se deslizan con la rueda del mouse (para ventanas chicas)
+# ==========================================================
+$script:Desp = @{}
+$excluir = @{}
+foreach ($e in $script:Layout) { if (($e.Abajo -gt 0 -or $e.Llenar -ge 0) -and $e.C.Parent) { $excluir[$e.C.Parent.GetHashCode()] = 1 } }
+function Agregar-Rueda($c, $panel) {
+    if ($c.Tag -is [hashtable] -and $c.Tag.ContainsKey('Vis')) { return }   # las listas ya se deslizan solas
+    $c.Add_MouseWheel({ param($s, $e) $p = $script:DespDe[$s.GetHashCode()]; if ($p) { Desp-Mover $p ([int](-$e.Delta / 120 * 60)) } })
+    $script:DespDe[$c.GetHashCode()] = $panel
+    foreach ($h in $c.Controls) { Agregar-Rueda $h $panel }
+}
+$script:DespDe = @{}
+foreach ($p in @($script:PanelesPestana)) {
+    if ($excluir.ContainsKey($p.GetHashCode())) { continue }
+    $barra = New-Object System.Windows.Forms.Panel
+    $barra.Width = 4
+    $barra.BackColor = $cAcentoSuave
+    $barra.Visible = $false
+    $p.Controls.Add($barra)
+    $script:Desp[$p.GetHashCode()] = @{ P = $p; Off = 0; Barra = $barra }
+    Agregar-Rueda $p $p
+}
+function Desp-Mover($p, [int]$delta) {
+    $st = $script:Desp[$p.GetHashCode()]
+    if (-not $st) { return }
+    $fondo = 0
+    foreach ($c in $p.Controls) { if ($c -ne $st.Barra -and $c.Visible -and ($c.Bottom + $st.Off) -gt $fondo) { $fondo = $c.Bottom + $st.Off } }
+    $maximo = [Math]::Max(0, $fondo - $p.ClientSize.Height + 12)
+    $nuevo = [Math]::Max(0, [Math]::Min($maximo, $st.Off + $delta))
+    $d = $nuevo - $st.Off
+    if ($d -ne 0) {
+        $p.SuspendLayout()
+        foreach ($c in $p.Controls) { if ($c -ne $st.Barra) { $c.Top -= $d } }
+        $p.ResumeLayout()
+        $st.Off = $nuevo
+    }
+    if ($maximo -gt 0) {
+        $alto = [Math]::Max(30, [int]($p.ClientSize.Height * $p.ClientSize.Height / ($fondo + 12)))
+        $st.Barra.Height = $alto
+        $st.Barra.Left = $p.ClientSize.Width - 5
+        $st.Barra.Top = [int](($p.ClientSize.Height - $alto) * $st.Off / $maximo)
+        $st.Barra.Visible = $true
+        $st.Barra.BringToFront()
+    } else { $st.Barra.Visible = $false }
+}
+function Refrescar-Desplazables { foreach ($st in @($script:Desp.Values)) { if ($st.P.Visible) { Desp-Mover $st.P 0 } } }
+$script:DespListo = $true
 
 $form.Add_FormClosed({
     try { $reloj.Stop() } catch {}

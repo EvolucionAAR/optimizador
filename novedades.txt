@@ -1,2 +1,3 @@
-- Bloquear webs: la lista es mucho más grande (entran casi el doble de páginas)
-- El botón de contraseña muestra si hay una puesta
+- Todo el programa (PC y Celular) abre en una ventana chica, igual que el inicio
+- Si algo no entra, se desliza con la rueda del mouse
+- Apariencia: los colores en 2 filas

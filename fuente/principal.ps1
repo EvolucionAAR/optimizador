@@ -103,8 +103,8 @@ $inicio.Text = 'Optimizador'
 # Tamaño que entra en cualquier pantalla (también en las de 1366 x 768)
 $zona = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $script:TamInicio = New-Object System.Drawing.Size([Math]::Min(920, $zona.Width - 60), [Math]::Min(600, $zona.Height - 40))
-$script:TamApp = New-Object System.Drawing.Size([Math]::Min(1180, $zona.Width - 40), [Math]::Min(700, $zona.Height - 20))
-$script:MinApp = New-Object System.Drawing.Size([Math]::Min(980, $zona.Width - 20), [Math]::Min(620, $zona.Height - 20))
+$script:TamApp = $script:TamInicio
+$script:MinApp = New-Object System.Drawing.Size([Math]::Min(820, $zona.Width - 20), [Math]::Min(540, $zona.Height - 20))
 $inicio.Size = $script:TamInicio
 $inicio.MinimumSize = New-Object System.Drawing.Size([Math]::Min(760, $zona.Width - 20), [Math]::Min(540, $zona.Height - 20))
 $ArchivoVentana = [System.IO.Path]::Combine([Environment]::GetFolderPath('ApplicationData'), 'OptimizadorPC', 'ventana.txt')

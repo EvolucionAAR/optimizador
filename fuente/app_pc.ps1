@@ -1,0 +1,5139 @@
+# ==========================================================
+#   OPTIMIZADOR DE PC
+#   Se abre con "Abrir_Optimizador_PC.bat" (pide permiso de administrador)
+# ==========================================================
+
+$ErrorActionPreference = 'Continue'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName Microsoft.VisualBasic
+
+if (-not ('Win32Ayuda' -as [type])) {
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class Win32Ayuda {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, int[] c, uint d);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, IntPtr c, uint d);
+    [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+    [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO i);
+    public static uint SegundosInactivo() { LASTINPUTINFO i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(i); GetLastInputInfo(ref i); return ((uint)Environment.TickCount - i.dwTime) / 1000; }
+}
+'@
+}
+
+$CarpetaDatos = [System.IO.Path]::Combine([Environment]::GetFolderPath('ApplicationData'), 'OptimizadorPC')
+$null = New-Item -ItemType Directory -Path $CarpetaDatos -Force
+
+$Sync = [hashtable]::Synchronized(@{})
+$Sync.Cola = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+$Sync.Progreso = -1
+$Sync.Paso = ''
+$Sync.Ocupado = $false
+$Sync.Datos = $null
+
+# ==========================================================
+#   Funciones que usan la ventana y las tareas
+# ==========================================================
+$Ayudantes = {
+    $CarpetaDatos = [System.IO.Path]::Combine([Environment]::GetFolderPath('ApplicationData'), 'OptimizadorPC')
+    $RutaOriginales = [System.IO.Path]::Combine($CarpetaDatos, 'originales.json')
+    $RutaHosts = [System.IO.Path]::Combine($env:windir, 'System32\drivers\etc\hosts')
+
+    function Log([string]$t) { $Sync.Cola.Enqueue($t) }
+    function Paso([string]$t, $pct = $null) {
+        $Sync.Paso = $t
+        if ($null -ne $pct) { $Sync.Progreso = [double]$pct }
+        Log $t
+    }
+    function Tamano([double]$b) {
+        if ($b -ge 1GB) { return ('{0:N1} GB' -f ($b / 1GB)) }
+        if ($b -ge 1MB) { return ('{0:N0} MB' -f ($b / 1MB)) }
+        return ('{0:N0} KB' -f ($b / 1KB))
+    }
+
+    # Ejecuta un programa de Windows y devuelve lo que escribió
+    function Correr([string]$exe, [string]$argumentos, [switch]$EnVivo) {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $exe
+        $psi.Arguments = $argumentos
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $oem = [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+        $psi.StandardOutputEncoding = $oem
+        $psi.StandardErrorEncoding = $oem
+        $lineas = New-Object 'System.Collections.Generic.List[string]'
+        try { $proc = [System.Diagnostics.Process]::Start($psi) } catch { $lineas.Add('error: ' + $_.Exception.Message); return , $lineas }
+        $err = $proc.StandardError.ReadToEndAsync()
+        while ($null -ne ($l = $proc.StandardOutput.ReadLine())) {
+            $l = $l -replace "`0", ''
+            if (-not $l.Trim()) { continue }
+            $lineas.Add($l)
+            if ($EnVivo) { Log ('   ' + $l.Trim()) }
+        }
+        $proc.WaitForExit()
+        foreach ($x in ($err.Result -split "`r?`n")) { if ($x.Trim()) { $lineas.Add($x) } }
+        return , $lineas
+    }
+
+    function Tamano-Carpeta([string]$dir, [string]$filtro = '*') {
+        [double]$b = 0
+        if (-not $dir -or -not [System.IO.Directory]::Exists($dir)) { return 0 }
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter $filtro -Recurse -Force -File -ErrorAction SilentlyContinue)) { $b += $f.Length }
+        return $b
+    }
+
+    # Borra lo que hay ADENTRO de una carpeta (no la carpeta). Lo que está en uso se saltea solo.
+    function Vaciar-Carpeta([string]$dir, [string]$filtro = '*') {
+        [double]$libre = 0
+        if (-not $dir -or -not [System.IO.Directory]::Exists($dir)) { return 0 }
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter $filtro -Recurse -Force -File -ErrorAction SilentlyContinue)) {
+            try { $t = $f.Length; Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $libre += $t } catch {}
+        }
+        if ($filtro -eq '*') {
+            foreach ($d in @(Get-ChildItem -LiteralPath $dir -Force -Directory -ErrorAction SilentlyContinue)) {
+                try { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop } catch {}
+            }
+        }
+        return $libre
+    }
+
+    # ---------- Valores originales (para poder deshacer todo) ----------
+    function Leer-Originales {
+        if (Test-Path -LiteralPath $RutaOriginales) {
+            try {
+                $j = [System.IO.File]::ReadAllText($RutaOriginales) | ConvertFrom-Json
+                $h = @{}
+                foreach ($p in $j.PSObject.Properties) {
+                    $sub = @{}
+                    foreach ($q in $p.Value.PSObject.Properties) {
+                        if ($q.Name -match '^[^|]{1,2}\|' ) { continue }
+                        $sub[$q.Name] = $q.Value
+                    }
+                    if ($sub.Count -gt 0 -or @($p.Value.PSObject.Properties).Count -eq 0) { $h[$p.Name] = $sub }
+                }
+                return $h
+            } catch {}
+        }
+        return @{}
+    }
+    function Guardar-Originales($h) {
+        $tmp = $RutaOriginales + '.tmp'
+        [System.IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $h -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $RutaOriginales -Force
+    }
+
+    function Leer-Reg([string]$ruta, [string]$nombre) {
+        try { return (Get-ItemProperty -LiteralPath $ruta -Name $nombre -ErrorAction Stop).$nombre } catch { return $null }
+    }
+    function Poner-Reg([string]$ruta, [string]$nombre, $valor, [string]$tipo) {
+        if (-not (Test-Path -LiteralPath $ruta)) { $null = New-Item -Path $ruta -Force }
+        $null = New-ItemProperty -LiteralPath $ruta -Name $nombre -Value $valor -PropertyType $tipo -Force
+    }
+
+    # Ajustes simples de registro: [ruta, nombre, tipo, valor deseado]
+    $Ajustes = @{
+        visual    = @(
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects', 'VisualFXSetting', 'DWord', 2),
+            @('HKCU:\Control Panel\Desktop\WindowMetrics', 'MinAnimate', 'String', '0'),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'TaskbarAnimations', 'DWord', 0),
+            @('HKCU:\Control Panel\Desktop', 'UserPreferencesMask', 'Binary', [byte[]](0x90, 0x12, 0x03, 0x80, 0x10, 0x00, 0x00, 0x00)))
+        transp    = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize', 'EnableTransparency', 'DWord', 0))
+        fondoapps = @(
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications', 'GlobalUserDisabled', 'DWord', 1),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Search', 'BackgroundAppGlobalToggle', 'DWord', 0))
+        gamemode  = @(
+            @('HKCU:\Software\Microsoft\GameBar', 'AutoGameModeEnabled', 'DWord', 1),
+            @('HKCU:\Software\Microsoft\GameBar', 'AllowAutoGameMode', 'DWord', 1))
+        dvr       = @(
+            @('HKCU:\System\GameConfigStore', 'GameDVR_Enabled', 'DWord', 0),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR', 'AppCaptureEnabled', 'DWord', 0))
+        mouse     = @(
+            @('HKCU:\Control Panel\Mouse', 'MouseSpeed', 'String', '0'),
+            @('HKCU:\Control Panel\Mouse', 'MouseThreshold1', 'String', '0'),
+            @('HKCU:\Control Panel\Mouse', 'MouseThreshold2', 'String', '0'))
+        hags      = @(@('HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers', 'HwSchMode', 'DWord', 2))
+        ventana   = @(@('HKCU:\Software\Microsoft\DirectX\UserGpuPreferences', 'DirectXUserGlobalSettings', 'String', 'SwapEffectUpgradeEnable=1;'))
+        toast     = @(
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications', 'ToastEnabled', 'DWord', 0),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings', 'NOC_GLOBAL_SETTING_TOASTS_ENABLED', 'DWord', 0))
+        clip      = @(@('HKCU:\Software\Microsoft\Clipboard', 'EnableClipboardHistory', 'DWord', 1))
+        inicio    = @(@('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power', 'HiberbootEnabled', 'DWord', 1))
+        telemetria = @(
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection', 'AllowTelemetry', 'DWord', 0),
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection', 'DoNotShowFeedbackNotifications', 'DWord', 1))
+        anuncios  = @(
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo', 'Enabled', 'DWord', 0),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Privacy', 'TailoredExperiencesWithDiagnosticDataEnabled', 'DWord', 0))
+        sugerencias = @(
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', 'SubscribedContent-338388Enabled', 'DWord', 0),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', 'SubscribedContent-338389Enabled', 'DWord', 0),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', 'SubscribedContent-353694Enabled', 'DWord', 0),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', 'SubscribedContent-353696Enabled', 'DWord', 0),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', 'SystemPaneSuggestionsEnabled', 'DWord', 0),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', 'SilentInstalledAppsEnabled', 'DWord', 0))
+        actividad = @(
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'PublishUserActivities', 'DWord', 0),
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\System', 'UploadUserActivities', 'DWord', 0))
+        busquedaweb = @(@('HKCU:\Software\Policies\Microsoft\Windows\Explorer', 'DisableSearchBoxSuggestions', 'DWord', 1))
+        respuesta = @(@('HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl', 'Win32PrioritySeparation', 'DWord', 38))
+        throttling = @(@('HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling', 'PowerThrottlingOff', 'DWord', 1))
+        menus     = @(
+            @('HKCU:\Control Panel\Desktop', 'MenuShowDelay', 'String', '0'),
+            @('HKCU:\Control Panel\Mouse', 'MouseHoverTime', 'String', '10'))
+        arranqueapps = @(
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize', 'StartupDelayInMSec', 'DWord', 0),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize', 'WaitForIdleState', 'DWord', 0))
+        cierre    = @(
+            @('HKCU:\Control Panel\Desktop', 'WaitToKillAppTimeout', 'String', '2000'),
+            @('HKCU:\Control Panel\Desktop', 'HungAppTimeout', 'String', '1000'),
+            @('HKLM:\SYSTEM\CurrentControlSet\Control', 'WaitToKillServiceTimeout', 'String', '2000'))
+        mmcss     = @(
+            @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile', 'SystemResponsiveness', 'DWord', 0),
+            @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games', 'GPU Priority', 'DWord', 8),
+            @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games', 'Priority', 'DWord', 6),
+            @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games', 'Scheduling Category', 'String', 'High'),
+            @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games', 'SFIO Priority', 'String', 'High'))
+        red       = @(@('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile', 'NetworkThrottlingIndex', 'DWord', -1))
+        timer     = @(@('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel', 'GlobalTimerResolutionRequests', 'DWord', 1))
+        pantallacompleta = @(
+            @('HKCU:\System\GameConfigStore', 'GameDVR_FSEBehaviorMode', 'DWord', 2),
+            @('HKCU:\System\GameConfigStore', 'GameDVR_HonorUserFSEBehaviorMode', 'DWord', 1),
+            @('HKCU:\System\GameConfigStore', 'GameDVR_FSEBehavior', 'DWord', 2),
+            @('HKCU:\System\GameConfigStore', 'GameDVR_DXGIHonorFSEWindowsCompatible', 'DWord', 1))
+        vbs       = @(@('HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity', 'Enabled', 'DWord', 0))
+        usb       = @(@('HKLM:\SYSTEM\CurrentControlSet\Services\USB', 'DisableSelectiveSuspend', 'DWord', 1))
+        entrega   = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization', 'DODownloadMode', 'DWord', 0))
+        redahorro = @()
+        widgets   = @(
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Dsh', 'AllowNewsAndInterests', 'DWord', 0),
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds', 'EnableFeeds', 'DWord', 0),
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot', 'TurnOffWindowsCopilot', 'DWord', 1),
+            @('HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot', 'TurnOffWindowsCopilot', 'DWord', 1),
+            @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'ShowCopilotButton', 'DWord', 0))
+        edge      = @(
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'StartupBoostEnabled', 'DWord', 0),
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'BackgroundModeEnabled', 'DWord', 0))
+        doh       = @(
+            @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'DnsOverHttpsMode', 'String', 'off'),
+            @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'DnsOverHttpsMode', 'String', 'off'),
+            @('HKLM:\SOFTWARE\Policies\BraveSoftware\Brave', 'DnsOverHttpsMode', 'String', 'off'),
+            @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS', 'Enabled', 'DWord', 0),
+            @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS', 'Locked', 'DWord', 1))
+    }
+
+    # Devuelve los valores de un ajuste como lista, aunque tenga uno solo
+    function Lista-Ajuste([string]$k) {
+        $l = $Ajustes[$k]
+        if ($null -eq $l) { return , @() }
+        if ($l.Count -gt 0 -and $l[0] -is [string]) { return , @(, $l) }
+        return , $l
+    }
+
+    function Aplicar-Mouse {
+        # Hace que el cambio del mouse se note al instante, sin reiniciar
+        $sp = [int](Leer-Reg 'HKCU:\Control Panel\Mouse' 'MouseSpeed')
+        $t1 = [int](Leer-Reg 'HKCU:\Control Panel\Mouse' 'MouseThreshold1')
+        $t2 = [int](Leer-Reg 'HKCU:\Control Panel\Mouse' 'MouseThreshold2')
+        try { [void][Win32Ayuda]::SystemParametersInfo(0x0004, 0, [int[]]@($t1, $t2, $sp), 3) } catch {}
+    }
+
+    function Activar-Ajuste([string]$k) {
+        $o = Leer-Originales
+        if (-not $o.ContainsKey($k)) { $o[$k] = @{} }
+        switch ($k) {
+            'energia' {
+                if (-not $o[$k].ContainsKey('orig')) {
+                    $r = (Correr 'powercfg.exe' '/getactivescheme') -join ' '
+                    if ($r -match '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})') { $o[$k]['orig'] = $matches[1] }
+                }
+                $nuevo = $null
+                $r = (Correr 'powercfg.exe' '-duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61') -join ' '
+                if ($r -match '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})') { $nuevo = $matches[1] }
+                if ($nuevo) {
+                    $null = Correr 'powercfg.exe' ('-changename ' + $nuevo + ' "Maximo rendimiento (Optimizador)"')
+                    $null = Correr 'powercfg.exe' ('/setactive ' + $nuevo)
+                    $o[$k]['nuevo'] = $nuevo
+                } else {
+                    $null = Correr 'powercfg.exe' '/setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+                }
+                Guardar-Originales $o
+                return
+            }
+            'nucleos' {
+                if (-not $o[$k].ContainsKey('ac')) {
+                    $q = (Correr 'powercfg.exe' '/q SCHEME_CURRENT SUB_PROCESSOR CPMINCORES') -join "`n"
+                    $vals = @([regex]::Matches($q, '0x([0-9a-fA-F]{8})') | ForEach-Object { [Convert]::ToInt32($_.Groups[1].Value, 16) })
+                    if ($vals.Count -ge 2) { $o[$k]['ac'] = $vals[-2]; $o[$k]['dc'] = $vals[-1] } else { $o[$k]['ac'] = 10; $o[$k]['dc'] = 10 }
+                }
+                $null = Correr 'powercfg.exe' '/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100'
+                $null = Correr 'powercfg.exe' '/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100'
+                $null = Correr 'powercfg.exe' '/setactive SCHEME_CURRENT'
+                Guardar-Originales $o
+                return
+            }
+            'redahorro' {
+                # placas de red físicas: que Windows no las apague para ahorrar energía
+                $base = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
+                foreach ($i in @(Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue)) {
+                    if ($i.PSChildName -notmatch '^\d{4}$') { continue }
+                    $car = Leer-Reg $i.PSPath 'Characteristics'
+                    if ($null -eq $car -or (([int]$car) -band 4) -eq 0) { continue }
+                    $clave = $i.PSPath + '|PnPCapabilities'
+                    if (-not $o[$k].ContainsKey($clave)) { $v = Leer-Reg $i.PSPath 'PnPCapabilities'; if ($null -eq $v) { $o[$k][$clave] = '__no__' } else { $o[$k][$clave] = $v } }
+                    Poner-Reg $i.PSPath 'PnPCapabilities' 24 'DWord'
+                }
+                Guardar-Originales $o
+                return
+            }
+            'nagle' {
+                $base = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces'
+                foreach ($i in @(Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue)) {
+                    $ip = (Leer-Reg $i.PSPath 'DhcpIPAddress'); $ip2 = (Leer-Reg $i.PSPath 'IPAddress')
+                    if (-not $ip -and -not ($ip2 -and ($ip2 -join '') -ne '')) { continue }
+                    foreach ($n in 'TcpAckFrequency', 'TCPNoDelay') {
+                        $clave = $i.PSPath + '|' + $n
+                        if (-not $o[$k].ContainsKey($clave)) { $v = Leer-Reg $i.PSPath $n; if ($null -eq $v) { $o[$k][$clave] = '__no__' } else { $o[$k][$clave] = $v } }
+                        Poner-Reg $i.PSPath $n 1 'DWord'
+                    }
+                }
+                Guardar-Originales $o
+                return
+            }
+        }
+        foreach ($a in (Lista-Ajuste $k)) {
+            $clave = $a[0] + '|' + $a[1]
+            if (-not $o[$k].ContainsKey($clave)) {
+                $v = Leer-Reg $a[0] $a[1]
+                if ($null -eq $v) { $o[$k][$clave] = '__no__' }
+                elseif ($v -is [byte[]]) { $o[$k][$clave] = 'b64:' + [Convert]::ToBase64String($v) }
+                else { $o[$k][$clave] = $v }
+            }
+            Poner-Reg $a[0] $a[1] $a[3] $a[2]
+        }
+        Guardar-Originales $o
+        if ($k -eq 'mouse') { Aplicar-Mouse }
+        if ($k -eq 'inicio') { $null = Correr 'powercfg.exe' '/hibernate on' }
+    }
+
+    function Desactivar-Ajuste([string]$k) {
+        $o = Leer-Originales
+        if ($k -eq 'servicios') {
+            if ($o.ContainsKey('servicios')) {
+                foreach ($n in @($o['servicios'].Keys)) {
+                    $t = [string]$o['servicios'][$n]; if ($t -eq 'Disabled' -or -not $t) { $t = 'Manual' }
+                    try { Set-Service -Name $n -StartupType $t -ErrorAction Stop; if ($t -eq 'Automatic') { Start-Service -Name $n -ErrorAction SilentlyContinue } } catch {}
+                }
+                $o.Remove('servicios'); Guardar-Originales $o
+            }
+            return
+        }
+        switch ($k) {
+            'nucleos' {
+                $ac = 10; $dc = 10
+                if ($o.ContainsKey($k)) { if ($null -ne $o[$k]['ac']) { $ac = [int]$o[$k]['ac'] }; if ($null -ne $o[$k]['dc']) { $dc = [int]$o[$k]['dc'] } }
+                $null = Correr 'powercfg.exe' ('/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES ' + $ac)
+                $null = Correr 'powercfg.exe' ('/setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES ' + $dc)
+                $null = Correr 'powercfg.exe' '/setactive SCHEME_CURRENT'
+                $o.Remove($k); Guardar-Originales $o
+                return
+            }
+            'energia' {
+                $orig = '381b4222-f694-41f0-9685-ff5bb260df2e'
+                if ($o.ContainsKey($k) -and $o[$k]['orig']) { $orig = $o[$k]['orig'] }
+                $null = Correr 'powercfg.exe' ('/setactive ' + $orig)
+                if ($o.ContainsKey($k) -and $o[$k]['nuevo']) { $null = Correr 'powercfg.exe' ('-delete ' + $o[$k]['nuevo']) }
+                $o.Remove($k); Guardar-Originales $o
+                return
+            }
+        }
+        if ($o.ContainsKey($k)) {
+            foreach ($clave in @($o[$k].Keys)) {
+                $i = $clave.LastIndexOf('|')
+                if ($i -lt 1) { continue }
+                $ruta = $clave.Substring(0, $i); $nombre = $clave.Substring($i + 1)
+                if ($ruta -notmatch ':\\|::') { continue }
+                $v = $o[$k][$clave]
+                $tipo = 'DWord'
+                if ($k -ne 'nagle') { foreach ($a in (Lista-Ajuste $k)) { if ($a[0] -eq $ruta -and $a[1] -eq $nombre) { $tipo = $a[2] } } }
+                try {
+                    if ($v -eq '__no__') { Remove-ItemProperty -LiteralPath $ruta -Name $nombre -ErrorAction SilentlyContinue }
+                    elseif ($v -is [string] -and $v.StartsWith('b64:')) { Poner-Reg $ruta $nombre ([Convert]::FromBase64String($v.Substring(4))) 'Binary' }
+                    else { Poner-Reg $ruta $nombre $v $tipo }
+                } catch {}
+            }
+            $o.Remove($k); Guardar-Originales $o
+        } elseif ($Ajustes.ContainsKey($k)) {
+            # No había nada guardado: se vuelve a lo normal de Windows
+            switch ($k) {
+                'visual' { Poner-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting' 0 'DWord'; Poner-Reg 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate' '1' 'String' }
+                'transp' { Poner-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 1 'DWord' }
+                'fondoapps' { Poner-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled' 0 'DWord' }
+                'gamemode' { Poner-Reg 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled' 0 'DWord' }
+                'dvr' { Poner-Reg 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled' 1 'DWord'; Poner-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' 'AppCaptureEnabled' 1 'DWord' }
+                'mouse' { Poner-Reg 'HKCU:\Control Panel\Mouse' 'MouseSpeed' '1' 'String'; Poner-Reg 'HKCU:\Control Panel\Mouse' 'MouseThreshold1' '6' 'String'; Poner-Reg 'HKCU:\Control Panel\Mouse' 'MouseThreshold2' '10' 'String' }
+                'hags' { Poner-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode' 1 'DWord' }
+                'ventana' { Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' -Name 'DirectXUserGlobalSettings' -ErrorAction SilentlyContinue }
+                'toast' { Poner-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications' 'ToastEnabled' 1 'DWord'; Poner-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings' 'NOC_GLOBAL_SETTING_TOASTS_ENABLED' 1 'DWord' }
+                'clip' { Poner-Reg 'HKCU:\Software\Microsoft\Clipboard' 'EnableClipboardHistory' 0 'DWord' }
+                'inicio' { Poner-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' 0 'DWord' }
+                default { foreach ($a in (Lista-Ajuste $k)) { if ($a[0] -like '*Policies*') { Remove-ItemProperty -LiteralPath $a[0] -Name $a[1] -ErrorAction SilentlyContinue } } }
+            }
+        }
+        if ($k -eq 'mouse') { Aplicar-Mouse }
+    }
+
+    # ---------- Archivo hosts (bloquear páginas) ----------
+    function Leer-Hosts { try { return @([System.IO.File]::ReadAllLines($RutaHosts)) } catch { return @() } }
+    function Escribir-Hosts($lineas) {
+        $copia = $RutaHosts + '.copia-optimizador'
+        if (-not (Test-Path -LiteralPath $copia)) { try { Copy-Item -LiteralPath $RutaHosts -Destination $copia -Force } catch {} }
+        try { (Get-Item -LiteralPath $RutaHosts -Force).Attributes = 'Normal' } catch {}
+        [System.IO.File]::WriteAllLines($RutaHosts, [string[]]$lineas, (New-Object System.Text.ASCIIEncoding))
+        try { (Get-Item -LiteralPath $RutaHosts -Force).Attributes = 'ReadOnly' } catch {}
+        $null = Correr 'ipconfig.exe' '/flushdns'
+    }
+    function Dominios-Bloqueados([string]$marca) {
+        $r = @()
+        foreach ($l in (Leer-Hosts)) { if ($l -match ('^0\.0\.0\.0\s+(\S+)\s+#\s*' + [regex]::Escape($marca) + '\s*$') -and $matches[1] -notmatch '^www\.') { $r += $matches[1] } }
+        return , $r
+    }
+    function Bloquear-Dominios($dominios, [string]$marca) {
+        $l = New-Object System.Collections.Generic.List[string]
+        foreach ($x in (Leer-Hosts)) { $l.Add($x) }
+        $ya = Dominios-Bloqueados $marca
+        foreach ($d in $dominios) {
+            $d = ([string]$d).Trim().ToLower() -replace '^https?://', '' -replace '/.*$', '' -replace '^www\.', ''
+            if ($d -notmatch '^[a-z0-9][a-z0-9\.\-]*\.[a-z]{2,}$' -or $ya -contains $d) { continue }
+            $l.Add('0.0.0.0 ' + $d + ' # ' + $marca)
+            $l.Add('0.0.0.0 www.' + $d + ' # ' + $marca)
+        }
+        Escribir-Hosts $l
+    }
+    function Desbloquear-Dominios($dominios, [string]$marca) {
+        $quitar = @{}
+        foreach ($d in $dominios) { $quitar[([string]$d).ToLower()] = 1; $quitar['www.' + ([string]$d).ToLower()] = 1 }
+        $l = @()
+        foreach ($x in (Leer-Hosts)) {
+            if ($x -match ('^0\.0\.0\.0\s+(\S+)\s+#\s*' + [regex]::Escape($marca) + '\s*$') -and ($null -eq $dominios -or $quitar.ContainsKey($matches[1]))) { continue }
+            $l += $x
+        }
+        Escribir-Hosts $l
+    }
+
+    function Libre-C { try { return (New-Object System.IO.DriveInfo 'C').AvailableFreeSpace } catch { return 0 } }
+}
+. $Ayudantes
+
+
+# ==========================================================
+#   TAREAS (se hacen en segundo plano: la ventana nunca se traba)
+# ==========================================================
+
+# Datos que usan tanto la ventana como las tareas
+$Comunes = {
+$Notas = @{
+    energia = 'La PC usa toda su potencia. Gasta un poco más de luz o batería.'
+    visual = 'Se nota del todo al cerrar sesión o reiniciar.'
+    transp = 'Se nota al instante.'
+    fondoapps = 'Las apps de la tienda de Windows dejan de trabajar cuando no las usás.'
+    gamemode = 'Windows le da prioridad al juego que tengas abierto.'
+    dvr = 'Windows deja de grabar los juegos por atrás: más FPS.'
+    mouse = 'El mouse se mueve igual sin importar la velocidad: mejor para apuntar.'
+    hags = 'Hace falta reiniciar la PC. Funciona con placas de video modernas.'
+    ventana = 'Los juegos en ventana o sin bordes andan más fluidos.'
+    nagle = 'Menos demora en juegos online. Se nota al reiniciar la PC.'
+    toast = 'No te aparecen avisos de Windows mientras trabajás o jugás.'
+    clip = 'Apretá Windows + V para ver todo lo que copiaste.'
+    inicio = 'La PC prende más rápido. Si alguna vez anda rara al prender, usá "Reiniciar" en vez de "Apagar".'
+    telemetria = 'Windows manda lo mínimo posible de datos de uso a Microsoft.'
+    anuncios = 'Las apps no usan tu número de publicidad para mostrarte anuncios.'
+    sugerencias = 'Sin "sugerencias" ni apps que se instalan solas en el menú Inicio.'
+    actividad = 'Windows no guarda ni sube la lista de lo que hacés.'
+    busquedaweb = 'Buscar en el menú Inicio solo busca en tu PC, sin resultados de internet. Se nota al reiniciar.'
+    doh = 'Los navegadores no pueden saltearse los bloqueos usando su propio DNS.'
+    respuesta = 'El programa que tenés adelante recibe más procesador.'
+    nucleos = 'Todos los núcleos del procesador quedan despiertos: responde al instante.'
+    throttling = 'Windows deja de frenar a los programas para ahorrar energía.'
+    menus = 'Los menús se abren al instante.'
+    arranqueapps = 'Se nota la próxima vez que prendas la PC.'
+    cierre = 'Se nota la próxima vez que apagues la PC.'
+    mmcss = 'Los juegos reciben más prioridad de procesador y placa de video.'
+    red = 'Internet ya no se frena cuando hay juegos o videos abiertos. Se nota al reiniciar.'
+    timer = 'Windows usa un reloj más preciso para los juegos. Se nota al reiniciar.'
+    pantallacompleta = 'Los juegos en pantalla completa toman el control total de la pantalla.'
+    vbs = 'Reiniciá la PC para que se note. Si preferís máxima seguridad, dejalo apagado.'
+    usb = 'Se nota al reiniciar la PC.'
+    redahorro = 'Se nota al reiniciar la PC.'
+    entrega = 'Windows baja sus actualizaciones solo de Microsoft, sin compartirlas.'
+    edge = 'Se nota la próxima vez que prendas la PC.'
+    widgets = 'Se nota del todo al reiniciar la PC.'
+}
+$NombresAjustes = @{
+    energia = 'Máximo rendimiento'; visual = 'Efectos visuales al mínimo'; transp = 'Sin transparencias'; fondoapps = 'Apps en segundo plano apagadas'
+    gamemode = 'Modo juego de Windows'; dvr = 'Grabación de fondo apagada'; mouse = 'Mouse sin aceleración'; hags = 'Programación de GPU'
+    ventana = 'Optimización para juegos en ventana'; nagle = 'Menos lag en juegos online'; toast = 'No molestar'; clip = 'Historial del portapapeles'
+    inicio = 'Inicio rápido'; telemetria = 'Envío de datos al mínimo'; anuncios = 'Publicidad personalizada apagada'; sugerencias = 'Sin sugerencias ni anuncios de Windows'
+    actividad = 'Historial de actividad apagado'; busquedaweb = 'Búsqueda sin internet en el menú Inicio'; doh = 'Bloqueos que no se pueden saltear'
+    respuesta = 'Prioridad al programa que estás usando'; nucleos = 'Todos los núcleos siempre activos'; throttling = 'Sin frenos de energía'; menus = 'Menús instantáneos'
+    arranqueapps = 'Programas de inicio sin espera'; cierre = 'Apagado y cierre más rápidos'; mmcss = 'Prioridad máxima para juegos'; red = 'Red sin límites en juegos'
+    timer = 'Temporizador de alta precisión'; pantallacompleta = 'Pantalla completa real'; vbs = 'Aislamiento del núcleo apagado'
+    usb = 'USB sin ahorro de energía'; redahorro = 'Placa de red sin ahorro de energía'; entrega = 'Sin compartir actualizaciones'; edge = 'Edge sin quedarse abierto por atrás'; widgets = 'Sin widgets ni Copilot'
+}
+$AjustesFinos = @('respuesta', 'nucleos', 'throttling', 'menus', 'arranqueapps', 'cierre', 'mmcss', 'red', 'timer', 'pantallacompleta', 'vbs', 'hags', 'nagle', 'usb', 'redahorro')
+$ServiciosLista = @(
+    @{ N = 'DiagTrack'; T = 'Envío de datos de uso a Microsoft'; D = 'Manda información de cómo usás la PC.' }
+    @{ N = 'dmwappushservice'; T = 'Mensajes de datos de Microsoft'; D = 'Ayuda al envío de datos. Casi nadie lo necesita.' }
+    @{ N = 'Fax'; T = 'Fax'; D = 'Para mandar faxes desde la PC.' }
+    @{ N = 'RetailDemo'; T = 'Modo demostración de tienda'; D = 'Solo se usa en las PC de exhibición.' }
+    @{ N = 'MapsBroker'; T = 'Mapas sin conexión'; D = 'Descarga mapas para la app Mapas.' }
+    @{ N = 'lfsvc'; T = 'Ubicación'; D = 'Le dice a las apps dónde estás.'; Ojo = 'el clima y los mapas no van a saber tu ubicación' }
+    @{ N = 'WerSvc'; T = 'Informes de errores'; D = 'Manda a Microsoft los errores de los programas.' }
+    @{ N = 'WMPNetworkSvc'; T = 'Compartir música del Reproductor'; D = 'Comparte la biblioteca del Reproductor de Windows Media en la red.' }
+    @{ N = 'RemoteRegistry'; T = 'Registro remoto'; D = 'Permite cambiar la configuración desde otra PC. Más seguro apagado.' }
+    @{ N = 'Spooler'; T = 'Impresoras'; D = 'Necesario para imprimir.'; Ojo = 'si tenés impresora, NO lo apagues' }
+    @{ N = 'PhoneSvc'; T = 'Teléfono'; D = 'Para llamadas desde la PC con un celular vinculado.' }
+    @{ N = 'TabletInputService'; T = 'Teclado táctil y escritura a mano'; D = 'Solo hace falta en pantallas táctiles.'; Ojo = 'si tu pantalla es táctil, dejalo' }
+    @{ N = 'XblAuthManager'; T = 'Xbox Live (inicio de sesión)'; D = 'Para juegos de Xbox y Game Pass.'; Ojo = 'si usás Game Pass o la app Xbox, dejalo' }
+    @{ N = 'XblGameSave'; T = 'Xbox Live (partidas guardadas)'; D = 'Guarda partidas de Xbox en la nube.'; Ojo = 'si usás Game Pass o la app Xbox, dejalo' }
+    @{ N = 'XboxNetApiSvc'; T = 'Xbox Live (red)'; D = 'Red para juegos de Xbox.'; Ojo = 'si usás Game Pass o la app Xbox, dejalo' }
+)
+$AppsWindows = @(
+    @{ P = 'Microsoft.BingNews'; N = 'Noticias' }
+    @{ P = 'Microsoft.BingWeather'; N = 'El tiempo' }
+    @{ P = 'Microsoft.BingSearch'; N = 'Búsqueda de Bing' }
+    @{ P = 'Microsoft.GetHelp'; N = 'Obtener ayuda' }
+    @{ P = 'Microsoft.Getstarted'; N = 'Sugerencias / Primeros pasos' }
+    @{ P = 'Microsoft.Microsoft3DViewer'; N = 'Visor 3D' }
+    @{ P = 'Microsoft.MicrosoftSolitaireCollection'; N = 'Solitario' }
+    @{ P = 'Microsoft.MicrosoftOfficeHub'; N = 'Microsoft 365 (Office)' }
+    @{ P = 'Microsoft.People'; N = 'Contactos' }
+    @{ P = 'Microsoft.SkypeApp'; N = 'Skype' }
+    @{ P = 'Microsoft.Todos'; N = 'Microsoft To Do' }
+    @{ P = 'Microsoft.WindowsFeedbackHub'; N = 'Centro de opiniones' }
+    @{ P = 'Microsoft.WindowsMaps'; N = 'Mapas' }
+    @{ P = 'Microsoft.ZuneVideo'; N = 'Películas y TV' }
+    @{ P = 'Microsoft.YourPhone'; N = 'Vincular al teléfono'; Ojo = 'si usás el celular con la PC, dejala' }
+    @{ P = 'Clipchamp.Clipchamp'; N = 'Clipchamp (editor de video)' }
+    @{ P = 'MicrosoftTeams'; N = 'Teams (personal)' }
+    @{ P = 'MSTeams'; N = 'Teams' ; Ojo = 'si lo usás para trabajar o estudiar, dejalo' }
+    @{ P = 'Microsoft.549981C3F5F10'; N = 'Cortana' }
+    @{ P = 'Microsoft.Copilot'; N = 'Copilot' }
+    @{ P = 'Microsoft.OutlookForWindows'; N = 'Outlook (nuevo)'; Ojo = 'si lo usás para el mail, dejalo' }
+    @{ P = 'Microsoft.PowerAutomateDesktop'; N = 'Power Automate' }
+    @{ P = 'Microsoft.MixedReality.Portal'; N = 'Portal de realidad mixta' }
+    @{ P = 'Microsoft.XboxApp'; N = 'Xbox (vieja)'; Ojo = 'si usás Game Pass, dejala' }
+    @{ P = 'Microsoft.GamingApp'; N = 'Xbox'; Ojo = 'si usás Game Pass, dejala' }
+    @{ P = 'Microsoft.XboxGamingOverlay'; N = 'Barra de juegos de Xbox'; Ojo = 'sirve para grabar y para el modo juego de Windows' }
+)
+$CatsLimpieza = @(
+    @{ K = 'temp'; N = 'Archivos temporales de Windows y programas'; Dirs = @($env:TEMP, "$env:windir\Temp"); M = $true }
+    @{ K = 'wu'; N = 'Restos de actualizaciones de Windows'; Dirs = @("$env:windir\SoftwareDistribution\Download"); M = $true }
+    @{ K = 'miniaturas'; N = 'Caché de miniaturas de fotos y videos'; Dirs = @("$env:LOCALAPPDATA\Microsoft\Windows\Explorer"); Filtro = 'thumbcache_*.db'; M = $true }
+    @{ K = 'shaders'; N = 'Caché de gráficos de juegos (se vuelve a armar sola)'; Dirs = @("$env:LOCALAPPDATA\D3DSCache", "$env:LOCALAPPDATA\NVIDIA\DXCache", "$env:LOCALAPPDATA\NVIDIA\GLCache", "$env:LOCALAPPDATA\AMD\DxCache", "$env:LOCALAPPDATA\AMD\GLCache"); M = $true }
+    @{ K = 'errores'; N = 'Informes de errores y fallas viejas'; Dirs = @("$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue", "$env:LOCALAPPDATA\CrashDumps"); M = $true }
+    @{ K = 'chrome'; N = 'Caché de Chrome'; Dirs = @("$env:LOCALAPPDATA\Google\Chrome\User Data\*\Cache\Cache_Data", "$env:LOCALAPPDATA\Google\Chrome\User Data\*\Code Cache", "$env:LOCALAPPDATA\Google\Chrome\User Data\*\GPUCache"); M = $true; Proc = 'chrome' }
+    @{ K = 'edge'; N = 'Caché de Edge'; Dirs = @("$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Cache\Cache_Data", "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Code Cache", "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\GPUCache"); M = $true; Proc = 'msedge' }
+    @{ K = 'brave'; N = 'Caché de Brave'; Dirs = @("$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data\*\Cache\Cache_Data", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data\*\Code Cache"); M = $true; Proc = 'brave' }
+    @{ K = 'opera'; N = 'Caché de Opera / Opera GX'; Dirs = @("$env:LOCALAPPDATA\Opera Software\Opera Stable\Cache\Cache_Data", "$env:LOCALAPPDATA\Opera Software\Opera GX Stable\Cache\Cache_Data"); M = $true; Proc = 'opera' }
+    @{ K = 'firefox'; N = 'Caché de Firefox'; Dirs = @("$env:LOCALAPPDATA\Mozilla\Firefox\Profiles\*\cache2"); M = $true; Proc = 'firefox' }
+    @{ K = 'discord'; N = 'Caché de Discord'; Dirs = @("$env:APPDATA\discord\Cache\Cache_Data", "$env:APPDATA\discord\Code Cache", "$env:APPDATA\discord\GPUCache"); M = $true; Proc = 'discord' }
+    @{ K = 'papelera'; N = 'Papelera de reciclaje (se borra para siempre)'; Papelera = $true; M = $false }
+    @{ K = 'dism'; N = 'Componentes viejos de Windows (tarda 5 a 15 minutos)'; Dism = $true; M = $false }
+)
+function Resolver-Dirs($dirs) {
+    $r = @()
+    foreach ($d in $dirs) {
+        if ($d -match '\*') { foreach ($x in @(Resolve-Path -Path $d -ErrorAction SilentlyContinue)) { $r += $x.ProviderPath } }
+        elseif ([System.IO.Directory]::Exists($d)) { $r += $d }
+    }
+    return , $r
+}
+
+$SistemaProc = 'system|idle|registry|smss|csrss|wininit|winlogon|services|lsass|svchost|dwm|explorer|fontdrvhost|sihost|ctfmon|taskhostw|runtimebroker|searchhost|startmenuexperiencehost|shellexperiencehost|textinputhost|msmpeng|securityhealthservice|audiodg|spoolsv|memory compression|wudfhost|dllhost|conhost|lsaiso|nissrv|powershell|smartscreen|applicationframehost|searchindexer|wmiprvse|sgrmbroker|mpdefendercoreservice'
+$RutaGpu = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+$RutaIfeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
+}
+. $Comunes
+
+# ---------- Estado de la PC (arriba y los interruptores) ----------
+$tRefresco = {
+    $d = @{}
+    try {
+        $d.CPU = [int](Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+        $os = Get-CimInstance Win32_OperatingSystem
+        $d.MEMLIBRE = [double]$os.FreePhysicalMemory * 1KB
+        $d.MEMTOTAL = [double]$os.TotalVisibleMemorySize * 1KB
+        $d.UP = ((Get-Date) - $os.LastBootUpTime).TotalSeconds
+    } catch {}
+    try { $c = New-Object System.IO.DriveInfo 'C'; $d.DISCO = [double]$c.AvailableFreeSpace; $d.DISCOT = [double]$c.TotalSize } catch {}
+    $o = Leer-Originales
+    $d.CAMBIOS = @($o.Keys)
+    $act = ((Correr 'powercfg.exe' '/getactivescheme') -join ' ')
+    $guid = ''
+    if ($act -match '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})') { $guid = $matches[1] }
+    $d.energia = ($guid -eq '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c' -or $guid -eq 'e9a42b02-d5df-448d-aa00-03f14749eb61' -or ($o.ContainsKey('energia') -and $o['energia']['nuevo'] -eq $guid))
+    $d.visual = ((Leer-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting') -eq 2)
+    $d.transp = ((Leer-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency') -eq 0)
+    $d.fondoapps = ((Leer-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled') -eq 1)
+    $gm = Leer-Reg 'HKCU:\Software\Microsoft\GameBar' 'AutoGameModeEnabled'
+    $d.gamemode = ($null -eq $gm -or $gm -ne 0)
+    $d.dvr = ((Leer-Reg 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled') -eq 0)
+    $d.mouse = ([string](Leer-Reg 'HKCU:\Control Panel\Mouse' 'MouseSpeed') -eq '0')
+    $d.hags = ((Leer-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode') -eq 2)
+    $d.ventana = ([string](Leer-Reg 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings') -match 'SwapEffectUpgradeEnable=1')
+    $d.nagle = $o.ContainsKey('nagle')
+    $d.toast = ((Leer-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications' 'ToastEnabled') -eq 0)
+    $d.clip = ((Leer-Reg 'HKCU:\Software\Microsoft\Clipboard' 'EnableClipboardHistory') -eq 1)
+    $d.inicio = ((Leer-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled') -eq 1)
+    $d.telemetria = ((Leer-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry') -eq 0)
+    $d.anuncios = ((Leer-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' 'Enabled') -eq 0)
+    $d.sugerencias = ((Leer-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338388Enabled') -eq 0 -and (Leer-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled') -eq 0)
+    $d.actividad = ((Leer-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'PublishUserActivities') -eq 0)
+    $d.busquedaweb = ((Leer-Reg 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' 'DisableSearchBoxSuggestions') -eq 1)
+    $d.doh = ([string](Leer-Reg 'HKLM:\SOFTWARE\Policies\Google\Chrome' 'DnsOverHttpsMode') -eq 'off')
+    $d.autolimpieza = [bool](Get-ScheduledTask -TaskName 'OptimizadorPC-LimpiezaSemanal' -ErrorAction SilentlyContinue)
+    if ($o.ContainsKey('servicios')) { $d.SERV = $o['servicios'].Count } else { $d.SERV = 0 }
+    foreach ($k in 'respuesta', 'nucleos', 'throttling', 'menus', 'arranqueapps', 'cierre', 'mmcss', 'red', 'timer', 'pantallacompleta', 'vbs', 'usb', 'redahorro', 'entrega', 'edge', 'widgets') { $d[$k] = $o.ContainsKey($k) }
+    $d.BLOQ = (Dominios-Bloqueados 'OptimizadorPC').Count
+    $d.CONC = (Test-Path -LiteralPath ([System.IO.Path]::Combine($CarpetaDatos, 'concentracion.json')))
+    try {
+        $ad = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })
+        if ($ad.Count -gt 0) { $d.DNS = ((Get-DnsClientServerAddress -InterfaceIndex $ad[0].ifIndex -AddressFamily IPv4).ServerAddresses -join ',') }
+    } catch {}
+    $Sync.EstadoVivo = $d
+}
+
+# ---------- Prender / apagar un ajuste ----------
+# $Arg = @{ K = clave; On = $true/$false }
+$tToggle = {
+    Log ''
+    $k = $Arg.K
+    if ($Arg.On) {
+        if ($AjustesFinos -contains $k) {
+            $marca = [System.IO.Path]::Combine($CarpetaDatos, 'ultimo_punto.txt')
+            $hoy = (Get-Date).ToString('yyyy-MM-dd')
+            $ultimo = ''; if (Test-Path -LiteralPath $marca) { $ultimo = ([System.IO.File]::ReadAllText($marca)).Trim() }
+            if ($ultimo -ne $hoy) {
+                Paso 'Creando un punto de restauración por seguridad (una sola vez por día)' -1
+                try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue } catch {}
+                try {
+                    Poner-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' 'SystemRestorePointCreationFrequency' 0 'DWord'
+                    Checkpoint-Computer -Description 'Optimizador de PC (antes de ajustes finos)' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+                    [System.IO.File]::WriteAllText($marca, $hoy)
+                    Log '   Punto de restauración creado.'
+                } catch { Log '   No se pudo crear el punto de restauración (sigo igual).' }
+            }
+        }
+        Paso ('Activando: ' + $NombresAjustes[$k]) 40
+        Activar-Ajuste $k
+        Log ('   ' + $Notas[$k])
+        Paso ('Listo! ' + $NombresAjustes[$k] + ': activado') 100
+    } else {
+        Paso ('Desactivando: ' + $NombresAjustes[$k]) 40
+        Desactivar-Ajuste $k
+        Paso ('Listo! ' + $NombresAjustes[$k] + ': desactivado') 100
+    }
+}
+
+# ---------- Limpieza ----------
+$tEscanearLimpieza = {
+    Log ''
+    Paso 'Viendo cuánto se puede liberar' 1
+    $res = New-Object System.Collections.ArrayList
+    $i = 0
+    foreach ($c in $CatsLimpieza) {
+        [double]$b = -1
+        if ($c.Papelera) {
+            $b = 0
+            foreach ($u in @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) { $b += Tamano-Carpeta ($u.Root + '$Recycle.Bin') }
+        } elseif ($c.Dism) { $b = -1 }
+        else {
+            $b = 0
+            $f = '*'; if ($c.Filtro) { $f = $c.Filtro }
+            foreach ($d in (Resolver-Dirs $c.Dirs)) { $b += Tamano-Carpeta $d $f }
+        }
+        $existe = $true
+        if ($c.Proc -and $b -le 0) { $existe = $false }
+        if ($existe) { [void]$res.Add(@{ K = $c.K; N = $c.N; B = $b; M = $c.M }) }
+        $i++
+        $Sync.Progreso = 100 * $i / $CatsLimpieza.Count
+    }
+    $Sync.Datos = $res
+    Paso 'Listo! Elegí qué limpiar' 100
+}
+
+# $Arg = lista de claves a limpiar
+$tLimpiar = {
+    Log ''
+    $antes = Libre-C
+    $i = 0
+    foreach ($k in @($Arg)) {
+        $c = $CatsLimpieza | Where-Object { $_.K -eq $k } | Select-Object -First 1
+        if (-not $c) { continue }
+        Paso ('Limpiando: ' + $c.N) ([int](100 * $i / [Math]::Max(1, @($Arg).Count)))
+        if ($c.Proc -and (Get-Process -Name $c.Proc -ErrorAction SilentlyContinue)) { Log ('   Está abierto, así que se limpia solo lo que no está en uso. Cerralo para limpiar más.') }
+        [double]$lib = 0
+        if ($c.Papelera) {
+            try { Clear-RecycleBin -Force -ErrorAction Stop } catch {}
+        } elseif ($c.Dism) {
+            $Sync.Progreso = -1
+            $null = Correr 'dism.exe' '/Online /Cleanup-Image /StartComponentCleanup' -EnVivo
+        } else {
+            if ($c.K -eq 'wu') { $null = Correr 'net.exe' 'stop wuauserv /y'; $null = Correr 'net.exe' 'stop bits /y' }
+            $f = '*'; if ($c.Filtro) { $f = $c.Filtro }
+            foreach ($d in (Resolver-Dirs $c.Dirs)) { $lib += Vaciar-Carpeta $d $f }
+            if ($c.K -eq 'wu') { $null = Correr 'net.exe' 'start wuauserv'; $null = Correr 'net.exe' 'start bits' }
+            Log ('   ' + $c.N + ': ' + (Tamano $lib))
+        }
+        $i++
+    }
+    $despues = Libre-C
+    $ganado = [Math]::Max(0, $despues - $antes)
+    Log ('   En total se liberaron ' + (Tamano $ganado) + '. No se tocó ningún archivo tuyo.')
+    $Sync.Datos = @{ Tipo = 'Limpieza'; Liberado = $ganado }
+    Paso ('Listo! Se liberaron ' + (Tamano $ganado)) 100
+}
+
+# ---------- Archivos grandes y descargas viejas ----------
+$tBuscarGrandes = {
+    Log ''
+    Paso 'Buscando archivos grandes y descargas viejas' -1
+    $res = New-Object System.Collections.ArrayList
+    $vistos = @{}
+    $carpetas = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'), [Environment]::GetFolderPath('MyVideos'), [Environment]::GetFolderPath('MyPictures'), [Environment]::GetFolderPath('MyMusic'), [System.IO.Path]::Combine($env:USERPROFILE, 'Downloads'))
+    foreach ($c in $carpetas) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $c -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 300MB })) {
+            if (-not $vistos.ContainsKey($f.FullName)) { $vistos[$f.FullName] = 1; [void]$res.Add(@{ R = $f.FullName; B = [double]$f.Length; F = $f.LastWriteTime; G = 'grande' }) }
+        }
+    }
+    $desc = [System.IO.Path]::Combine($env:USERPROFILE, 'Downloads')
+    $limite = (Get-Date).AddDays(-90)
+    foreach ($f in @(Get-ChildItem -LiteralPath $desc -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $limite -and $_.Length -ge 1MB })) {
+        if (-not $vistos.ContainsKey($f.FullName)) { $vistos[$f.FullName] = 1; [void]$res.Add(@{ R = $f.FullName; B = [double]$f.Length; F = $f.LastWriteTime; G = 'vieja' }) }
+    }
+    $orden = @($res | Sort-Object @{ Expression = { $_.B }; Descending = $true } | Select-Object -First 300)
+    $Sync.Datos = $orden
+    Paso ('Listo! Se encontraron ' + $orden.Count + ' archivos') 100
+}
+
+$tPapeleraArchivos = {
+    Log ''
+    Paso 'Mandando los archivos a la papelera' 1
+    $i = 0; [double]$tot = 0
+    foreach ($a in @($Arg)) {
+        try {
+            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($a.R, 'OnlyErrorDialogs', 'SendToRecycleBin')
+            Log ('   A la papelera: ' + [System.IO.Path]::GetFileName($a.R)); $tot += $a.B
+        } catch { Log ('   No se pudo: ' + [System.IO.Path]::GetFileName($a.R)) }
+        $i++; $Sync.Progreso = 100 * $i / @($Arg).Count
+    }
+    Log '   Si te arrepentís, están en la papelera. Para liberar el espacio de verdad, vaciala (Limpieza > Papelera).'
+    Paso 'Listo! Archivos en la papelera' 100
+}
+
+# ---------- Qué está abierto ----------
+$tProcesos = {
+    Log ''
+    Paso 'Viendo qué está abierto' 20
+    $cores = [Environment]::ProcessorCount
+    $p1 = @{}
+    foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) { try { $p1[$p.Id] = $p.TotalProcessorTime.TotalMilliseconds } catch {} }
+    Start-Sleep -Milliseconds 1000
+    $grupos = @{}
+    foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
+        $n = $p.ProcessName
+        if (-not $grupos.ContainsKey($n)) { $grupos[$n] = @{ N = $n; Mem = 0.0; Cpu = 0.0; Desc = ''; Sis = $false; Ruta = '' } }
+        $g = $grupos[$n]
+        $g.Mem += [double]$p.WorkingSet64
+        try { if ($p1.ContainsKey($p.Id)) { $g.Cpu += ($p.TotalProcessorTime.TotalMilliseconds - $p1[$p.Id]) / 10.0 / $cores } } catch {}
+        if (-not $g.Desc) { try { $g.Desc = $p.Description } catch {} }
+        if (-not $g.Ruta) { try { $g.Ruta = $p.Path } catch {} }
+    }
+    $res = New-Object System.Collections.ArrayList
+    foreach ($g in $grupos.Values) {
+        $g.Sis = ($g.N -match ('^(' + $SistemaProc + ')$')) -or (-not $g.Ruta) -or ($g.Ruta -like ($env:windir + '\*'))
+        [void]$res.Add($g)
+    }
+    $Sync.Datos = @($res | Sort-Object @{ Expression = { $_.Mem }; Descending = $true })
+    Paso 'Listo! Mirá la lista' 100
+}
+$tCerrarProcesos = {
+    Log ''
+    $antes = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
+    Paso 'Cerrando lo marcado' 10
+    foreach ($a in @($Arg)) {
+        try { Stop-Process -Name $a.N -Force -ErrorAction Stop; Log ('   Cerrado: ' + $a.T) } catch { Log ('   No se pudo cerrar: ' + $a.T) }
+    }
+    Start-Sleep -Seconds 1
+    $despues = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
+    $g = ([double]$despues - [double]$antes) * 1KB
+    if ($g -gt 0) { Log ('   Se liberaron ' + (Tamano $g) + ' de memoria.') }
+    Paso 'Listo! Cerrado' 100
+}
+
+# ---------- Programas que arrancan con Windows ----------
+$tArranque = {
+    Log ''
+    Paso 'Viendo qué arranca con Windows' 30
+    $ap = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+    $fuentes = @(
+        @{ Tipo = 'reg'; Ruta = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'; Apr = "HKCU:\$ap\Run" }
+        @{ Tipo = 'reg'; Ruta = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'; Apr = "HKLM:\$ap\Run" }
+        @{ Tipo = 'reg'; Ruta = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; Apr = "HKLM:\$ap\Run32" }
+        @{ Tipo = 'dir'; Ruta = [Environment]::GetFolderPath('Startup'); Apr = "HKCU:\$ap\StartupFolder" }
+        @{ Tipo = 'dir'; Ruta = [Environment]::GetFolderPath('CommonStartup'); Apr = "HKLM:\$ap\StartupFolder" }
+    )
+    $res = New-Object System.Collections.ArrayList
+    foreach ($f in $fuentes) {
+        $items = @()
+        if ($f.Tipo -eq 'reg') {
+            try {
+                $k = Get-Item -LiteralPath $f.Ruta -ErrorAction Stop
+                foreach ($n in $k.GetValueNames()) { if ($n) { $items += , @($n, [string]$k.GetValue($n, $null, 'DoNotExpandEnvironmentNames'), [string]$k.GetValueKind($n)) } }
+            } catch {}
+        } else {
+            foreach ($x in @(Get-ChildItem -LiteralPath $f.Ruta -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })) { $items += , @($x.Name, $x.FullName, '') }
+        }
+        foreach ($it in $items) {
+            $v = Leer-Reg $f.Apr $it[0]
+            $on = $true
+            if ($v -is [byte[]] -and $v.Length -gt 0 -and ($v[0] -band 1) -eq 1) { $on = $false }
+            [void]$res.Add(@{ N = $it[0]; Cmd = $it[1]; Kind = $it[2]; Apr = $f.Apr; Fuente = $f.Ruta; Tipo = $f.Tipo; On = $on; Sacado = $false })
+        }
+    }
+    # Los que sacó el Optimizador (guardados aparte para poder devolverlos)
+    $rj = [System.IO.Path]::Combine($CarpetaDatos, 'arranque_sacado.json')
+    if (Test-Path -LiteralPath $rj) {
+        try {
+            foreach ($x in @([System.IO.File]::ReadAllText($rj) | ConvertFrom-Json)) {
+                if ($x) { [void]$res.Add(@{ N = [string]$x.N; Cmd = [string]$x.Cmd; Kind = [string]$x.Kind; Apr = [string]$x.Apr; Fuente = [string]$x.Fuente; Tipo = [string]$x.Tipo; Copia = [string]$x.Copia; On = $false; Sacado = $true }) }
+            }
+        } catch {}
+    }
+    $Sync.Datos = @($res | Sort-Object { $_.N })
+    Paso ('Listo! ' + $res.Count + ' programas en la lista') 100
+}
+# $Arg = @{ Items; On }
+$tArranqueCambiar = {
+    Log ''
+    $rj = [System.IO.Path]::Combine($CarpetaDatos, 'arranque_sacado.json')
+    $guardados = New-Object System.Collections.ArrayList
+    if (Test-Path -LiteralPath $rj) { try { foreach ($x in @([System.IO.File]::ReadAllText($rj) | ConvertFrom-Json)) { if ($x) { [void]$guardados.Add(@{ N = [string]$x.N; Cmd = [string]$x.Cmd; Kind = [string]$x.Kind; Apr = [string]$x.Apr; Fuente = [string]$x.Fuente; Tipo = [string]$x.Tipo; Copia = [string]$x.Copia }) } } } catch { Log 'Ojo: no se pudo leer la lista de guardados.'; Paso 'No se cambió nada' 100; return } }
+    function Guardar-Lista {
+        $tmp = $rj + '.tmp'
+        [System.IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject @($guardados) -Depth 3), (New-Object System.Text.UTF8Encoding($false)))
+        if (Test-Path -LiteralPath $rj) { Copy-Item -LiteralPath $rj -Destination ($rj + '.bak') -Force }
+        Move-Item -LiteralPath $tmp -Destination $rj -Force
+    }
+    $carpCopias = [System.IO.Path]::Combine($CarpetaDatos, 'ArranqueSacado')
+    if ($Arg.On) { Paso 'Volviendo a activar al arranque' 30 } else { Paso 'Sacando del arranque' 30 }
+    foreach ($a in @($Arg.Items)) {
+        try {
+            if (-not $Arg.On) {
+                if ($a.Sacado) { continue }
+                # 1) Se guarda una copia, 2) se saca, 3) se revisa que haya salido
+                $copia = ''
+                if ($a.Tipo -eq 'dir') {
+                    $null = New-Item -ItemType Directory -Path $carpCopias -Force
+                    $copia = [System.IO.Path]::Combine($carpCopias, ([guid]::NewGuid().ToString('N').Substring(0, 8) + '_' + $a.N))
+                    Copy-Item -LiteralPath $a.Cmd -Destination $copia -Force -ErrorAction Stop
+                }
+                $nueva = @{ N = $a.N; Cmd = $a.Cmd; Kind = $a.Kind; Apr = $a.Apr; Fuente = $a.Fuente; Tipo = $a.Tipo; Copia = $copia }
+                [void]$guardados.Add($nueva)
+                Guardar-Lista
+                try {
+                    if ($a.Tipo -eq 'dir') { Remove-Item -LiteralPath $a.Cmd -Force -ErrorAction Stop }
+                    else { Remove-ItemProperty -LiteralPath $a.Fuente -Name $a.N -ErrorAction Stop }
+                } catch {}
+                $sigue = $false
+                if ($a.Tipo -eq 'dir') { $sigue = Test-Path -LiteralPath $a.Cmd } else { $sigue = ($null -ne (Leer-Reg $a.Fuente $a.N)) }
+                if ($sigue) {
+                    # No se pudo sacar: se borra la copia de la lista para que no quede repetido
+                    $guardados.Remove($nueva); Guardar-Lista
+                    if ($copia) { Remove-Item -LiteralPath $copia -Force -ErrorAction SilentlyContinue }
+                    Log ('   No se pudo sacar: ' + $a.N)
+                } else { Log ('   Ya no arranca solo: ' + $a.N) }
+            } else {
+                if ($a.Sacado) {
+                    if ($a.Tipo -eq 'dir') {
+                        if ($a.Copia -and (Test-Path -LiteralPath $a.Copia)) { Copy-Item -LiteralPath $a.Copia -Destination $a.Cmd -Force -ErrorAction Stop }
+                    } else {
+                        $kind = 'String'; if ($a.Kind -eq 'ExpandString') { $kind = 'ExpandString' }
+                        Poner-Reg $a.Fuente $a.N $a.Cmd $kind
+                    }
+                    $quitar = @($guardados | Where-Object { $_.N -eq $a.N -and $_.Fuente -eq $a.Fuente })
+                    foreach ($q in $quitar) { $guardados.Remove($q) }
+                    Guardar-Lista
+                    if ($a.Tipo -eq 'dir' -and $a.Copia) { Remove-Item -LiteralPath $a.Copia -Force -ErrorAction SilentlyContinue }
+                }
+                # También se saca la marca de "desactivado" de Windows, por si estaba
+                if ($null -ne (Leer-Reg $a.Apr $a.N)) { Poner-Reg $a.Apr $a.N ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) 'Binary' }
+                Log ('   Arranca otra vez: ' + $a.N)
+            }
+        } catch { Log ('   No se pudo cambiar ' + $a.N + ': ' + $_.Exception.Message) }
+    }
+    Log '   No se desinstaló nada: los programas siguen en la PC, solo no se abren solos al prenderla.'
+    Paso 'Listo! Se nota la próxima vez que prendas la PC' 100
+}
+
+# ---------- Gaming ----------
+$tModoGaming = {
+    Log ''
+    if ($Arg -eq 'on') {
+        Paso 'Activando el modo gaming' 10
+        foreach ($k in 'energia', 'gamemode', 'dvr', 'toast') { Activar-Ajuste $k; Log ('   ' + $NombresAjustes[$k] + ': activado') }
+        $null = Correr 'ipconfig.exe' '/flushdns'
+        Log '   Listo para jugar: máxima potencia, sin grabación de fondo y sin avisos de Windows.'
+        Paso 'Listo! Modo gaming activado' 100
+    } else {
+        Paso 'Desactivando el modo gaming' 10
+        foreach ($k in 'energia', 'dvr', 'toast') { Desactivar-Ajuste $k; Log ('   ' + $NombresAjustes[$k] + ': como antes') }
+        Paso 'Listo! Modo gaming desactivado' 100
+    }
+}
+
+$tJuegos = {
+    Paso 'Revisando tus juegos' 50
+    $res = New-Object System.Collections.ArrayList
+    $vistos = @{}
+    foreach ($ruta in @($Arg)) {
+        if (-not $ruta -or $vistos.ContainsKey($ruta)) { continue }
+        $vistos[$ruta] = 1
+        $exe = [System.IO.Path]::GetFileName($ruta)
+        $gpu = ([string](Leer-Reg $RutaGpu $ruta) -match 'GpuPreference=2')
+        $pri = ((Leer-Reg ($RutaIfeo + '\' + $exe + '\PerfOptions') 'CpuPriorityClass') -eq 3)
+        [void]$res.Add(@{ R = $ruta; Gpu = $gpu; Pri = $pri; Existe = (Test-Path -LiteralPath $ruta) })
+    }
+    $Sync.Datos = $res
+    Paso 'Listo!' 100
+}
+# $Arg = @{ Rutas; On }
+$tJuegoCambiar = {
+    Log ''
+    foreach ($ruta in @($Arg.Rutas)) {
+        $exe = [System.IO.Path]::GetFileName($ruta)
+        $po = $RutaIfeo + '\' + $exe + '\PerfOptions'
+        if ($Arg.On) {
+            Poner-Reg $RutaGpu $ruta 'GpuPreference=2;' 'String'
+            Poner-Reg $po 'CpuPriorityClass' 3 'DWord'
+            Log ('   ' + $exe + ': placa de video potente y prioridad alta')
+        } else {
+            Remove-ItemProperty -LiteralPath $RutaGpu -Name $ruta -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath $po -Name 'CpuPriorityClass' -ErrorAction SilentlyContinue
+            try { if (@((Get-Item -LiteralPath $po -ErrorAction Stop).GetValueNames()).Count -eq 0) { Remove-Item -LiteralPath $po -Force -ErrorAction SilentlyContinue } } catch {}
+            Log ('   ' + $exe + ': como antes')
+        }
+    }
+    Paso 'Listo! Se aplica la próxima vez que abras el juego' 100
+}
+
+
+# ---------- Internet ----------
+# $Arg = @{ N = nombre; S = servidores (vacío = automático) }
+$tDns = {
+    Log ''
+    Paso ('Cambiando el DNS: ' + $Arg.N) 30
+    $o = Leer-Originales
+    $ads = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })
+    if ($ads.Count -eq 0) { Log '   No hay ninguna conexión activa.'; Paso 'No se cambió nada' 100; return }
+    if (@($Arg.S).Count -gt 0) {
+        if (-not $o.ContainsKey('dns')) { $o['dns'] = @{} }
+        foreach ($a in $ads) {
+            $clave = [string]$a.ifIndex
+            if (-not $o['dns'].ContainsKey($clave)) {
+                $ns = [string](Leer-Reg ('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\' + $a.InterfaceGuid) 'NameServer')
+                if ($ns) { $o['dns'][$clave] = $ns } else { $o['dns'][$clave] = '__dhcp__' }
+            }
+            try { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @($Arg.S) -ErrorAction Stop; Log ('   ' + $a.Name + ': ' + (@($Arg.S) -join ', ')) } catch { Log ('   No se pudo en ' + $a.Name) }
+        }
+        Guardar-Originales $o
+    } else {
+        foreach ($a in $ads) {
+            $clave = [string]$a.ifIndex
+            $orig = '__dhcp__'
+            if ($o.ContainsKey('dns') -and $o['dns'].ContainsKey($clave)) { $orig = $o['dns'][$clave] }
+            try {
+                if ($orig -eq '__dhcp__') { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop }
+                else { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @($orig -split '[, ]+' | Where-Object { $_ }) -ErrorAction Stop }
+                Log ('   ' + $a.Name + ': automático')
+            } catch {}
+        }
+        if ($o.ContainsKey('dns')) { $o.Remove('dns'); Guardar-Originales $o }
+    }
+    try { Clear-DnsClientCache } catch {}
+    Paso ('Listo! DNS: ' + $Arg.N) 100
+}
+
+$tBloquear = {
+    Log ''
+    Paso 'Bloqueando páginas' 40
+    $antes = Dominios-Bloqueados 'OptimizadorPC'
+    Bloquear-Dominios @($Arg) 'OptimizadorPC'
+    $despues = Dominios-Bloqueados 'OptimizadorPC'
+    $nuevas = @($despues | Where-Object { $antes -notcontains $_ })
+    foreach ($d in $nuevas) { Log ('   Bloqueada: ' + $d) }
+    $ya = @($Arg).Count - $nuevas.Count
+    if ($ya -gt 0) { Log ('   ' + $ya + ' ya estaban bloqueadas o no eran páginas válidas.') }
+    Log '   Si tenés el navegador abierto, cerralo y abrilo para que se note.'
+    Paso ('Listo! Se bloquearon ' + $nuevas.Count + ' páginas nuevas') 100
+}
+$tDesbloquear = {
+    Log ''
+    Paso 'Desbloqueando páginas' 40
+    Desbloquear-Dominios @($Arg) 'OptimizadorPC'
+    Paso 'Listo! Páginas desbloqueadas' 100
+}
+$tListaBloqueo = { $Sync.Datos = Dominios-Bloqueados 'OptimizadorPC' }
+
+$tPrueba = {
+    Log ''
+    $res = @{}
+    $dest = @(
+        @('Google', '8.8.8.8'), @('Cloudflare', '1.1.1.1'),
+        @('Servidores de juegos en Brasil', 'dynamodb.sa-east-1.amazonaws.com'),
+        @('Servidores de juegos en EE.UU.', 'dynamodb.us-east-1.amazonaws.com')
+    )
+    $i = 0
+    $pings = @()
+    foreach ($d in $dest) {
+        Paso ('Midiendo la demora con ' + $d[0]) (5 + 10 * $i)
+        try {
+            $r = @(Test-Connection -ComputerName $d[1] -Count 4 -ErrorAction Stop)
+            $ms = [int]($r | Measure-Object -Property ResponseTime -Average).Average
+            $perd = 4 - $r.Count
+            $txt = '   ' + $d[0] + ': ' + $ms + ' ms'
+            if ($perd -gt 0) { $txt += '  (se perdieron ' + $perd + ' de 4)' }
+            Log $txt
+            $pings += $ms
+        } catch { Log ('   ' + $d[0] + ': no responde') }
+        $i++
+    }
+    Paso 'Midiendo la velocidad de descarga (unos segundos)' 50
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $wc = New-Object System.Net.WebClient
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $bytes = $wc.DownloadData('https://speed.cloudflare.com/__down?bytes=25000000')
+        $sw.Stop()
+        $mbps = [Math]::Round(($bytes.Length * 8) / $sw.Elapsed.TotalSeconds / 1e6, 1)
+        $res.Mbps = $mbps
+        Log ('   Velocidad de descarga: ' + $mbps + ' Mbps')
+    } catch { Log '   No se pudo medir la velocidad de descarga.' }
+    if ($pings.Count -gt 0) { $res.Ping = [int]($pings | Measure-Object -Minimum).Minimum }
+    if ($res.Ping) {
+        if ($res.Ping -le 40) { Log '   Demora excelente para jugar online.' } elseif ($res.Ping -le 90) { Log '   Demora buena para jugar.' } else { Log '   Demora alta: probá con cable en vez de WiFi.' }
+    }
+    $Sync.Datos = $res
+    Paso 'Listo! Prueba terminada' 100
+}
+
+$tRedFlush = { Log ''; Paso 'Limpiando la memoria de direcciones (DNS)' 50; $null = Correr 'ipconfig.exe' '/flushdns'; Paso 'Listo! DNS limpio' 100 }
+$tRedRenovar = { Log ''; Paso 'Pidiendo una dirección nueva al router (se corta unos segundos)' -1; $null = Correr 'ipconfig.exe' '/release'; $null = Correr 'ipconfig.exe' '/renew'; Paso 'Listo! Conexión renovada' 100 }
+$tRedReset = {
+    Log ''
+    Paso 'Reiniciando la configuración de red de Windows' -1
+    $null = Correr 'netsh.exe' 'winsock reset' -EnVivo
+    $null = Correr 'netsh.exe' 'int ip reset' -EnVivo
+    $null = Correr 'ipconfig.exe' '/flushdns'
+    Log '   Reiniciá la PC para terminar. Si tenías un DNS elegido, revisalo después.'
+    Paso 'Listo! Reiniciá la PC para terminar' 100
+}
+
+# ---------- Concentración ----------
+# $Arg = @{ Sitios; Minutos (0 = sin fin); CerrarJuegos }
+$tConcentrar = {
+    Log ''
+    Paso 'Empezando la concentración' 10
+    $ruta = [System.IO.Path]::Combine($CarpetaDatos, 'concentracion.json')
+    $o = Leer-Originales
+    $toastNuestro = -not $o.ContainsKey('toast')
+    Bloquear-Dominios @($Arg.Sitios) 'OptimizadorPC-Concentracion'
+    Log ('   Páginas bloqueadas: ' + @($Arg.Sitios).Count)
+    if ($toastNuestro) { Activar-Ajuste 'toast' }
+    Log '   Avisos de Windows apagados.'
+    if ($Arg.CerrarJuegos) {
+        foreach ($n in 'steam', 'steamwebhelper', 'epicgameslauncher', 'discord', 'battle.net', 'riotclientservices', 'eadesktop', 'origin', 'upc', 'ubisoftconnect') {
+            $p = Get-Process -Name $n -ErrorAction SilentlyContinue
+            if ($p) { try { $p | Stop-Process -Force; Log ('   Cerrado: ' + $n) } catch {} }
+        }
+    }
+    $fin = $null
+    if ([int]$Arg.Minutos -gt 0) { $fin = (Get-Date).AddMinutes([int]$Arg.Minutos) }
+    $info = @{ Fin = $(if ($fin) { $fin.ToString('o') } else { '' }); Toast = $toastNuestro }
+    [System.IO.File]::WriteAllText($ruta, (ConvertTo-Json $info), (New-Object System.Text.UTF8Encoding($false)))
+    if ($fin) {
+        # Por si cerrás el programa: Windows la termina solo a la hora elegida
+        $script = [System.IO.Path]::Combine($CarpetaDatos, 'fin_concentracion.ps1')
+        $contenido = @'
+$h = Join-Path $env:windir 'System32\drivers\etc\hosts'
+$c = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'OptimizadorPC\concentracion.json'
+try { $l = [IO.File]::ReadAllLines($h) | Where-Object { $_ -notmatch '#\s*OptimizadorPC-Concentracion\s*$' }; [IO.File]::WriteAllLines($h, [string[]]$l, (New-Object Text.ASCIIEncoding)); ipconfig /flushdns | Out-Null } catch {}
+try { $j = Get-Content -Raw $c | ConvertFrom-Json; if ($j.Toast) { Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications' ToastEnabled 1; Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings' NOC_GLOBAL_SETTING_TOASTS_ENABLED 1 } } catch {}
+Remove-Item $c -Force -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName 'OptimizadorPC-FinConcentracion' -Confirm:$false -ErrorAction SilentlyContinue
+'@
+        [System.IO.File]::WriteAllText($script, $contenido, (New-Object System.Text.UTF8Encoding($true)))
+        try {
+            $acc = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $script + '"')
+            $trg = New-ScheduledTaskTrigger -Once -At $fin
+            $pri = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest
+            $null = Register-ScheduledTask -TaskName 'OptimizadorPC-FinConcentracion' -Action $acc -Trigger $trg -Principal $pri -Force
+        } catch { Log '   Ojo: dejá el programa abierto para que termine sola.' }
+        Log ('   Termina sola a las ' + $fin.ToString('HH:mm') + ', aunque cierres el programa.')
+    } else { Log '   Dura hasta que toques "Terminar ahora".' }
+    Log '   Si tenés el navegador abierto, cerralo y abrilo para que se note el bloqueo.'
+    $Sync.Conc = @{ Ok = $true; Fin = $fin }
+    Paso 'Listo! Concentración activada' 100
+}
+$tTerminarConc = {
+    Log ''
+    Paso 'Terminando la concentración' 30
+    $ruta = [System.IO.Path]::Combine($CarpetaDatos, 'concentracion.json')
+    $toast = $false
+    try { $toast = [bool](([System.IO.File]::ReadAllText($ruta) | ConvertFrom-Json).Toast) } catch {}
+    Desbloquear-Dominios $null 'OptimizadorPC-Concentracion'
+    if ($toast) { Desactivar-Ajuste 'toast' }
+    Remove-Item -LiteralPath $ruta -Force -ErrorAction SilentlyContinue
+    try { Unregister-ScheduledTask -TaskName 'OptimizadorPC-FinConcentracion' -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+    Log '   Las páginas y los avisos volvieron a la normalidad.'
+    Paso 'Listo! Terminó la concentración' 100
+}
+
+# ---------- Ordenar el escritorio ----------
+$tOrdenar = {
+    Log ''
+    Paso 'Ordenando el escritorio' 20
+    $esc = [Environment]::GetFolderPath('Desktop')
+    $dest = [System.IO.Path]::Combine($esc, 'Escritorio ordenado')
+    $tipos = [ordered]@{
+        'Imágenes' = 'jpg|jpeg|png|gif|bmp|webp|heic|svg|ico|tif|tiff'
+        'Videos' = 'mp4|mkv|avi|mov|wmv|webm|flv|m4v'
+        'Música' = 'mp3|wav|flac|m4a|ogg|aac|wma'
+        'Documentos' = 'pdf|doc|docx|txt|xls|xlsx|ppt|pptx|odt|ods|csv|rtf|md'
+        'Comprimidos' = 'zip|rar|7z|tar|gz'
+        'Instaladores' = 'exe|msi|apk'
+    }
+    $movidos = New-Object System.Collections.ArrayList
+    foreach ($f in @(Get-ChildItem -LiteralPath $esc -File -Force -ErrorAction SilentlyContinue)) {
+        if ($f.Extension -match '^\.(lnk|url|ini)$' -or $f.Attributes -band [IO.FileAttributes]::Hidden) { continue }
+        $ext = $f.Extension.TrimStart('.').ToLower()
+        $carpeta = 'Otros'
+        foreach ($t in $tipos.Keys) { if ($ext -match ('^(' + $tipos[$t] + ')$')) { $carpeta = $t; break } }
+        $d = [System.IO.Path]::Combine($dest, $carpeta)
+        $null = New-Item -ItemType Directory -Path $d -Force
+        $nuevo = [System.IO.Path]::Combine($d, $f.Name)
+        $k = 2
+        while (Test-Path -LiteralPath $nuevo) { $nuevo = [System.IO.Path]::Combine($d, ($f.BaseName + ' (' + $k + ')' + $f.Extension)); $k++ }
+        try { Move-Item -LiteralPath $f.FullName -Destination $nuevo -ErrorAction Stop; [void]$movidos.Add(@{ De = $f.FullName; A = $nuevo }) } catch {}
+    }
+    if ($movidos.Count -gt 0) {
+        [System.IO.File]::WriteAllText([System.IO.Path]::Combine($CarpetaDatos, 'ultimo_orden.json'), (ConvertTo-Json -InputObject @($movidos) -Depth 3), (New-Object System.Text.UTF8Encoding($false)))
+    }
+    Log ('   Se ordenaron ' + $movidos.Count + ' archivos en la carpeta "Escritorio ordenado".')
+    Log '   Los accesos directos quedaron donde estaban. Si no te gusta, tocá "Deshacer el último orden".'
+    Paso ('Listo! ' + $movidos.Count + ' archivos ordenados') 100
+}
+$tDeshacerOrden = {
+    Log ''
+    Paso 'Devolviendo los archivos al escritorio' 30
+    $r = [System.IO.Path]::Combine($CarpetaDatos, 'ultimo_orden.json')
+    if (-not (Test-Path -LiteralPath $r)) { Paso 'No hay ningún orden para deshacer' 100; return }
+    $n = 0
+    foreach ($m in @([System.IO.File]::ReadAllText($r) | ConvertFrom-Json)) {
+        if ((Test-Path -LiteralPath $m.A) -and -not (Test-Path -LiteralPath $m.De)) { try { Move-Item -LiteralPath $m.A -Destination $m.De -ErrorAction Stop; $n++ } catch {} }
+    }
+    Remove-Item -LiteralPath $r -Force
+    Paso ('Listo! ' + $n + ' archivos volvieron al escritorio') 100
+}
+
+# ---------- Herramientas ----------
+$tPunto = {
+    Log ''
+    Paso 'Creando un punto de restauración (una "foto" de Windows para volver atrás)' -1
+    try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue } catch {}
+    try { Poner-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' 'SystemRestorePointCreationFrequency' 0 'DWord' } catch {}
+    try {
+        Checkpoint-Computer -Description 'Optimizador de PC' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+        Log '   Si algo sale mal, podés volver a este punto desde "Restaurar sistema" de Windows.'
+        Paso 'Listo! Punto de restauración creado' 100
+    } catch {
+        Log ('   No se pudo crear: ' + $_.Exception.Message)
+        Paso 'No se pudo crear el punto de restauración' 100
+    }
+}
+$tReparar = {
+    Log ''
+    Paso 'Paso 1 de 2: revisando la imagen de Windows (tarda bastante, no cierres)' -1
+    $null = Correr 'dism.exe' '/Online /Cleanup-Image /RestoreHealth' -EnVivo
+    Paso 'Paso 2 de 2: revisando los archivos de Windows' -1
+    $null = Correr 'sfc.exe' '/scannow' -EnVivo
+    Log '   Si encontró problemas, ya los reparó. Reiniciá la PC.'
+    Paso 'Listo! Windows revisado' 100
+}
+$tDiscos = {
+    Log ''
+    Paso 'Revisando la salud de los discos' 40
+    try {
+        foreach ($d in @(Get-PhysicalDisk -ErrorAction Stop)) {
+            $tipo = [string]$d.MediaType; if ($tipo -eq 'SSD') { $tipo = 'SSD (rápido)' } elseif ($tipo -eq 'HDD') { $tipo = 'HDD (disco común)' } else { $tipo = 'disco' }
+            $salud = [string]$d.HealthStatus; if ($salud -eq 'Healthy') { $salud = 'Buena' } elseif ($salud -eq 'Warning') { $salud = 'Con advertencias: hacé copia de tus archivos' } elseif ($salud -eq 'Unhealthy') { $salud = 'MALA: hacé copia de tus archivos ya' }
+            Log ('   ' + $d.FriendlyName + ' - ' + $tipo + ' - ' + (Tamano ([double]$d.Size)))
+            Log ('      Salud: ' + $salud)
+            try {
+                $r = $d | Get-StorageReliabilityCounter -ErrorAction Stop
+                if ($r.Temperature) { Log ('      Temperatura: ' + $r.Temperature + '°C') }
+                if ($null -ne $r.Wear) { Log ('      Desgaste: ' + $r.Wear + '%  (0% = nuevo)') }
+                if ($r.PowerOnHours) { Log ('      Horas de uso: ' + $r.PowerOnHours) }
+            } catch {}
+        }
+    } catch { Log '   No se pudo leer la salud de los discos.' }
+    Paso 'Listo! Mirá el resultado en el detalle' 100
+}
+$tReiniciarExplorador = {
+    Log ''
+    Paso 'Reiniciando el escritorio y la barra de tareas' 50
+    Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Seconds 2
+    if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+    Paso 'Listo! Escritorio reiniciado' 100
+}
+$tBateriaPC = {
+    Log ''
+    Paso 'Armando el informe de batería' 50
+    if (-not (Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)) { Log '   Esta PC no tiene batería (es de escritorio).'; Paso 'Esta PC no tiene batería' 100; return }
+    $dir = [System.IO.Path]::Combine([Environment]::GetFolderPath('MyDocuments'), 'Optimizador PC')
+    $null = New-Item -ItemType Directory -Path $dir -Force
+    $f = [System.IO.Path]::Combine($dir, 'Informe de bateria.html')
+    $null = Correr 'powercfg.exe' ('/batteryreport /output "' + $f + '"')
+    if (Test-Path -LiteralPath $f) { Start-Process $f; Log '   Fijate "Design capacity" (cuando era nueva) y "Full charge capacity" (ahora).' }
+    Paso 'Listo! Informe abierto' 100
+}
+$tInformePC = {
+    Log ''
+    Paso 'Armando el informe de la PC' 30
+    function Html-Seguro([string]$t) { return [System.Net.WebUtility]::HtmlEncode($t) }
+    $filas = New-Object System.Collections.ArrayList
+    function F2($k, $v) { if ($v) { [void]$filas.Add('<tr><td>' + (Html-Seguro $k) + '</td><td>' + (Html-Seguro ([string]$v)) + '</td></tr>') } }
+    $os = Get-CimInstance Win32_OperatingSystem
+    $cs = Get-CimInstance Win32_ComputerSystem
+    F2 'Equipo' ($cs.Manufacturer + ' ' + $cs.Model)
+    F2 'Windows' ($os.Caption + ' (' + $os.Version + ')')
+    F2 'Procesador' ((Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim())
+    F2 'Memoria RAM' ([string][Math]::Round($cs.TotalPhysicalMemory / 1GB) + ' GB')
+    foreach ($v in @(Get-CimInstance Win32_VideoController)) { F2 'Placa de video' $v.Name }
+    foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) { F2 'Disco' ($d.FriendlyName + ' - ' + $d.MediaType + ' - ' + (Tamano ([double]$d.Size)) + ' - salud: ' + $d.HealthStatus) }
+    foreach ($u in @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3')) { F2 ('Unidad ' + $u.DeviceID) ((Tamano ([double]$u.FreeSpace)) + ' libres de ' + (Tamano ([double]$u.Size))) }
+    $up = (Get-Date) - $os.LastBootUpTime
+    F2 'Prendida sin reiniciar' ([string][int]$up.TotalDays + ' días y ' + $up.Hours + ' horas')
+    $b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
+    if ($b) { F2 'Batería' ([string]$b.EstimatedChargeRemaining + '%') }
+    $Sync.Progreso = 70
+    $fecha = Get-Date -Format 'dd/MM/yyyy HH:mm'
+    $html = '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Informe de la PC</title><style>body{background:#0f1117;color:#f2f3f7;font-family:Segoe UI,sans-serif;max-width:820px;margin:40px auto;padding:0 20px}h1{margin:0 0 4px}.sub{color:#a7aebd;margin-bottom:28px}.card{background:#191d26;border-radius:14px;padding:22px 26px}table{width:100%;border-collapse:collapse}td{padding:9px 0;border-bottom:1px solid #2c3242;vertical-align:top}td:first-child{color:#a7aebd;width:38%}@media print{body{background:#fff;color:#000}.card{background:#f3f3f6}}</style></head><body><h1>Informe de la PC</h1><div class="sub">' + (Html-Seguro $env:COMPUTERNAME) + ' &middot; hecho el ' + $fecha + '</div><div class="card"><table>' + ($filas -join '') + '</table></div></body></html>'
+    $dir = [System.IO.Path]::Combine([Environment]::GetFolderPath('MyDocuments'), 'Optimizador PC')
+    $null = New-Item -ItemType Directory -Path $dir -Force
+    $f = [System.IO.Path]::Combine($dir, ('Informe de la PC ' + (Get-Date -Format 'yyyy-MM-dd HH.mm') + '.html'))
+    [System.IO.File]::WriteAllText($f, $html, (New-Object System.Text.UTF8Encoding($true)))
+    Start-Process $f
+    Log ('   Guardado en: ' + $f)
+    Log '   Para guardarlo como PDF: Ctrl + P y elegí "Guardar como PDF".'
+    Paso 'Listo! Informe guardado' 100
+}
+
+# ---------- Programas instalados ----------
+$tProgramas = {
+    Log ''
+    Paso 'Buscando los programas instalados' 30
+    $res = New-Object System.Collections.ArrayList
+    $vistos = @{}
+    foreach ($r in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall') {
+        foreach ($k in @(Get-ChildItem -LiteralPath $r -ErrorAction SilentlyContinue)) {
+            $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+            if (-not $p.DisplayName -or -not $p.UninstallString -or $p.SystemComponent -eq 1 -or $p.ParentKeyName) { continue }
+            if ($vistos.ContainsKey($p.DisplayName)) { continue }
+            $vistos[$p.DisplayName] = 1
+            $fecha = $null
+            if ([string]$p.InstallDate -match '^\d{8}$') { try { $fecha = [DateTime]::ParseExact([string]$p.InstallDate, 'yyyyMMdd', $null) } catch {} }
+            [void]$res.Add(@{ N = [string]$p.DisplayName; Pub = [string]$p.Publisher; B = ([double]$p.EstimatedSize * 1KB); F = $fecha; U = [string]$p.UninstallString })
+        }
+    }
+    $Sync.Datos = @($res | Sort-Object @{ Expression = { $_.B }; Descending = $true })
+    Paso ('Listo! ' + $res.Count + ' programas') 100
+}
+$tDesinstalar = {
+    Log ''
+    $i = 0
+    foreach ($a in @($Arg)) {
+        Paso ('Abriendo el desinstalador de ' + $a.N + ' (seguí los pasos en su ventana)') -1
+        try { Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c "' + $a.U + '"') -Wait -WindowStyle Hidden } catch { Log ('   No se pudo abrir: ' + $a.N) }
+        $i++
+    }
+    Paso 'Listo! Desinstaladores terminados' 100
+}
+
+# ---------- Actualizar programas (winget) ----------
+$tBuscarAct = {
+    Log ''
+    Paso 'Buscando actualizaciones de tus programas (puede tardar un minuto)' -1
+    $wg = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if (-not $wg) { $Sync.Datos = @{ SinWinget = $true }; Log '   Falta "Instalador de aplicación" de Microsoft. Se instala gratis desde la Microsoft Store.'; Paso 'No se pudo buscar actualizaciones' 100; return }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $wg.Source
+    $psi.Arguments = 'upgrade --include-unknown --accept-source-agreements --disable-interactivity'
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $txt = $proc.StandardOutput.ReadToEnd(); $proc.WaitForExit()
+    $lineas = @($txt -split "`r?`n" | ForEach-Object { ($_ -split "`r")[-1] })
+    $res = New-Object System.Collections.ArrayList
+    $cab = -1
+    for ($i = 0; $i -lt $lineas.Count; $i++) { if ($lineas[$i] -match '\bId\b' -and $lineas[$i] -match 'Versi') { $cab = $i; break } }
+    if ($cab -ge 0) {
+        $h = $lineas[$cab]
+        $cId = $h.IndexOf('Id'); $cVer = [regex]::Match($h, 'Versi').Index
+        $mDisp = [regex]::Match($h, 'Disponible|Available'); $cDisp = $mDisp.Index
+        $mOri = [regex]::Match($h, 'Origen|Source'); $cOri = $mOri.Index
+        for ($i = $cab + 2; $i -lt $lineas.Count; $i++) {
+            $l = $lineas[$i]
+            if ($l.Length -lt $cDisp -or $l -match '^\d+ ') { continue }
+            $nom = $l.Substring(0, [Math]::Min($cId, $l.Length)).Trim()
+            $id = $l.Substring($cId, $cVer - $cId).Trim()
+            $ver = $l.Substring($cVer, $cDisp - $cVer).Trim()
+            $fin = $l.Length; if ($mOri.Success -and $cOri -lt $l.Length) { $fin = $cOri }
+            $disp = $l.Substring($cDisp, $fin - $cDisp).Trim()
+            if ($id -and $id -notmatch '\s') { [void]$res.Add(@{ N = $nom; Id = $id; V = $ver; D = $disp }) }
+        }
+    }
+    $Sync.Datos = $res
+    Paso ('Listo! ' + $res.Count + ' programas tienen actualización') 100
+}
+$tActualizar = {
+    Log ''
+    $wg = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+    $i = 0
+    foreach ($a in @($Arg)) {
+        Paso ('Actualizando ' + $a.N) ([int](100 * $i / @($Arg).Count))
+        $r = (Correr $wg ('upgrade --id ' + $a.Id + ' -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity')) -join ' '
+        if ($r -match '(?i)success|correctamente|instalado') { Log ('   Actualizado: ' + $a.N) } else { Log ('   Revisá: ' + $a.N + ' (puede que necesite cerrarlo o hacerlo a mano)') }
+        $i++
+    }
+    Paso 'Listo! Actualizaciones terminadas' 100
+}
+
+# ---------- Modo liviano ----------
+$tMemEspera = {
+    Log ''
+    Paso 'Liberando la memoria en espera' 30
+    if (-not ('MemEspera' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class MemEspera {
+    [DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int clase, ref int info, int largo);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr proceso, int acceso, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool LookupPrivilegeValue(string sistema, string nombre, out long luid);
+    [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Priv { public int Cantidad; public long Luid; public int Atributos; }
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr token, bool todos, ref Priv nuevo, int largo, IntPtr previo, IntPtr devuelto);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    public static int Vaciar() {
+        IntPtr token; OpenProcessToken(GetCurrentProcess(), 0x28, out token);
+        Priv p = new Priv(); p.Cantidad = 1; p.Atributos = 2;
+        LookupPrivilegeValue(null, "SeProfileSingleProcessPrivilege", out p.Luid);
+        AdjustTokenPrivileges(token, false, ref p, 0, IntPtr.Zero, IntPtr.Zero);
+        int orden = 4;
+        return NtSetSystemInformation(80, ref orden, 4);
+    }
+}
+'@
+    }
+    $antes = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
+    $r = [MemEspera]::Vaciar()
+    Start-Sleep -Milliseconds 600
+    $despues = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
+    if ($r -eq 0) {
+        Log ('   Memoria libre: ' + $antes + ' GB  ->  ' + $despues + ' GB')
+        Paso 'Listo! Memoria en espera liberada' 100
+    } else {
+        Log '   Windows no dejó liberarla esta vez. Probá de nuevo en un rato.'
+        Paso 'No se pudo liberar' 100
+    }
+}
+$tLiviano = {
+    Log ''
+    if ($Arg -eq 'on') {
+        Paso 'Activando el modo liviano' 20
+        foreach ($k in 'energia', 'visual', 'transp', 'fondoapps') { Activar-Ajuste $k; Log ('   ' + $NombresAjustes[$k] + ': activado') }
+        Log '   Algunos efectos se notan del todo al reiniciar.'
+        Paso 'Listo! Modo liviano activado' 100
+    } else {
+        Paso 'Desactivando el modo liviano' 20
+        foreach ($k in 'energia', 'visual', 'transp', 'fondoapps') { Desactivar-Ajuste $k; Log ('   ' + $NombresAjustes[$k] + ': como antes') }
+        Paso 'Listo! Modo liviano desactivado' 100
+    }
+}
+
+# ---------- Liberar memoria ----------
+$tLiberarMemoria = {
+    Log ''
+    Paso 'Liberando memoria' 20
+    if (-not ('MemAyuda' -as [type])) {
+        Add-Type 'using System; using System.Runtime.InteropServices; public static class MemAyuda { [DllImport("psapi.dll")] public static extern bool EmptyWorkingSet(IntPtr h); }'
+    }
+    $antes = [double](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1KB
+    $i = 0; $ps = @(Get-Process -ErrorAction SilentlyContinue)
+    foreach ($p in $ps) { try { [void][MemAyuda]::EmptyWorkingSet($p.Handle) } catch {}; $i++; if ($i % 20 -eq 0) { $Sync.Progreso = 20 + 70 * $i / $ps.Count } }
+    Start-Sleep -Seconds 1
+    $despues = [double](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1KB
+    $g = [Math]::Max(0, $despues - $antes)
+    Log ('   Se liberaron ' + (Tamano $g) + ' de memoria. No se cerró ningún programa.')
+    Paso ('Listo! ' + (Tamano $g) + ' de memoria liberada') 100
+}
+
+# ---------- Prueba de rendimiento ----------
+$tPruebaPC = {
+    Log ''
+    Paso 'Prueba del procesador' 5
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $x = 0.0
+    for ($i = 1; $i -le 3000000; $i++) { $x += [Math]::Sqrt($i) }
+    $sw.Stop()
+    $cpuMs = $sw.Elapsed.TotalMilliseconds
+    $pCpu = [int][Math]::Min(100, [Math]::Max(1, 100 * 1500 / $cpuMs))
+    Log ('   Procesador: ' + [int]$cpuMs + ' ms  ->  ' + $pCpu + ' puntos')
+    Paso 'Prueba del disco (escribe y lee un archivo de prueba)' 40
+    $f = [System.IO.Path]::Combine($env:TEMP, 'prueba_optimizador.bin')
+    $buf = New-Object byte[] (4MB)
+    (New-Object Random).NextBytes($buf)
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $fs = New-Object System.IO.FileStream($f, 'Create', 'Write', 'None', 4MB, 'WriteThrough')
+    for ($i = 0; $i -lt 64; $i++) { $fs.Write($buf, 0, $buf.Length) }
+    $fs.Flush(); $fs.Close(); $sw.Stop()
+    $mbW = [int](256 / $sw.Elapsed.TotalSeconds)
+    $Sync.Progreso = 70
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $fs = New-Object System.IO.FileStream($f, 'Open', 'Read', 'None', 4MB)
+    while ($fs.Read($buf, 0, $buf.Length) -gt 0) { }
+    $fs.Close(); $sw.Stop()
+    $mbR = [int](256 / $sw.Elapsed.TotalSeconds)
+    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    $pDisco = [int][Math]::Min(100, [Math]::Max(1, 100 * ($mbW + $mbR) / 3000))
+    Log ('   Disco: escribe ' + $mbW + ' MB/s y lee ' + $mbR + ' MB/s  ->  ' + $pDisco + ' puntos')
+    $os = Get-CimInstance Win32_OperatingSystem
+    $libre = [double]$os.FreePhysicalMemory / [double]$os.TotalVisibleMemorySize
+    $pMem = [int][Math]::Min(100, [Math]::Max(1, 100 * $libre / 0.5))
+    Log ('   Memoria libre: ' + [int](100 * $libre) + '%  ->  ' + $pMem + ' puntos')
+    $total = [int](($pCpu * 0.4) + ($pDisco * 0.35) + ($pMem * 0.25))
+    Log ('   PUNTAJE TOTAL: ' + $total + ' de 100')
+    $Sync.Datos = @{ Prueba = $true; Total = $total; Cpu = $pCpu; Disco = $pDisco; Mem = $pMem }
+    Paso ('Listo! Puntaje: ' + $total + ' de 100') 100
+}
+
+# ---------- Servicios de Windows que casi nadie usa ----------
+$tServicios = {
+    Log ''
+    Paso 'Revisando los servicios de Windows' 30
+    $o = Leer-Originales
+    $res = New-Object System.Collections.ArrayList
+    foreach ($s in $ServiciosLista) {
+        $sv = Get-Service -Name $s.N -ErrorAction SilentlyContinue
+        if (-not $sv) { continue }
+        $tipo = [string]$sv.StartType
+        $nuestro = ($o.ContainsKey('servicios') -and $o['servicios'].ContainsKey($s.N))
+        [void]$res.Add(@{ N = $s.N; T = $s.T; D = $s.D; Ojo = $s.Ojo; Apagado = ($tipo -eq 'Disabled'); Nuestro = $nuestro })
+    }
+    $Sync.Datos = $res
+    Paso 'Listo!' 100
+}
+# $Arg = @{ Items; On (true = volver a encender) }
+$tServiciosCambiar = {
+    Log ''
+    $o = Leer-Originales
+    if (-not $o.ContainsKey('servicios')) { $o['servicios'] = @{} }
+    foreach ($a in @($Arg.Items)) {
+        try {
+            if (-not $Arg.On) {
+                $sv = Get-Service -Name $a.N -ErrorAction Stop
+                if (-not $o['servicios'].ContainsKey($a.N)) { $o['servicios'][$a.N] = [string]$sv.StartType; Guardar-Originales $o }
+                Stop-Service -Name $a.N -Force -ErrorAction SilentlyContinue
+                Set-Service -Name $a.N -StartupType Disabled -ErrorAction Stop
+                Log ('   Apagado: ' + $a.T)
+            } else {
+                $tipo = 'Manual'
+                if ($o['servicios'].ContainsKey($a.N)) { $tipo = [string]$o['servicios'][$a.N] }
+                if ($tipo -eq 'Disabled') { $tipo = 'Manual' }
+                Set-Service -Name $a.N -StartupType $tipo -ErrorAction Stop
+                if ($tipo -eq 'Automatic') { Start-Service -Name $a.N -ErrorAction SilentlyContinue }
+                $o['servicios'].Remove($a.N)
+                Log ('   Encendido otra vez: ' + $a.T)
+            }
+        } catch { Log ('   No se pudo cambiar: ' + $a.T) }
+    }
+    if ($o['servicios'].Count -eq 0) { $o.Remove('servicios') }
+    Guardar-Originales $o
+    Paso 'Listo! Servicios cambiados' 100
+}
+
+# ---------- Duplicados ----------
+$tDuplicados = {
+    Log ''
+    Paso 'Buscando archivos repetidos (puede tardar unos minutos)' -1
+    $carpetas = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'), [Environment]::GetFolderPath('MyPictures'), [Environment]::GetFolderPath('MyVideos'), [Environment]::GetFolderPath('MyMusic'), [System.IO.Path]::Combine($env:USERPROFILE, 'Downloads'))
+    $porTam = @{}
+    foreach ($c in $carpetas) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $c -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 100KB })) {
+            $k = [string]$f.Length
+            if (-not $porTam.ContainsKey($k)) { $porTam[$k] = New-Object System.Collections.ArrayList }
+            if (-not ($porTam[$k] | Where-Object { $_.FullName -eq $f.FullName })) { [void]$porTam[$k].Add($f) }
+        }
+    }
+    $candidatos = @($porTam.Values | Where-Object { $_.Count -gt 1 })
+    $res = New-Object System.Collections.ArrayList
+    $md5 = [System.Security.Cryptography.MD5]::Create()
+    $i = 0; $grupo = 0
+    foreach ($g in $candidatos) {
+        $porHash = @{}
+        foreach ($f in $g) {
+            try { $s = [System.IO.File]::OpenRead($f.FullName); $h = [BitConverter]::ToString($md5.ComputeHash($s)); $s.Close() } catch { continue }
+            if (-not $porHash.ContainsKey($h)) { $porHash[$h] = New-Object System.Collections.ArrayList }
+            [void]$porHash[$h].Add($f)
+        }
+        foreach ($lst in $porHash.Values) {
+            if ($lst.Count -lt 2) { continue }
+            $grupo++
+            $orden = @($lst | Sort-Object LastWriteTime)
+            for ($j = 0; $j -lt $orden.Count; $j++) {
+                [void]$res.Add(@{ R = $orden[$j].FullName; B = [double]$orden[$j].Length; Gr = $grupo; Orig = ($j -eq 0) })
+            }
+        }
+        $i++
+        $Sync.Progreso = [int](100 * $i / [Math]::Max(1, $candidatos.Count))
+    }
+    $Sync.Datos = $res
+    Paso ('Listo! ' + $grupo + ' archivos tienen copias repetidas') 100
+}
+
+# ---------- Qué ocupa el disco ----------
+$tQueOcupa = {
+    Log ''
+    $raiz = [string]$Arg
+    Paso ('Midiendo ' + $raiz + ' (puede tardar)') 1
+    $res = New-Object System.Collections.ArrayList
+    $hijos = @(Get-ChildItem -LiteralPath $raiz -Force -ErrorAction SilentlyContinue)
+    $i = 0
+    foreach ($h in $hijos) {
+        if ($h.PSIsContainer) {
+            if (($h.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $i++; continue }
+            $Sync.Paso = 'Midiendo ' + $h.Name
+            $b = Tamano-Carpeta $h.FullName
+            [void]$res.Add(@{ R = $h.FullName; N = $h.Name; B = $b; Dir = $true })
+        } else { [void]$res.Add(@{ R = $h.FullName; N = $h.Name; B = [double]$h.Length; Dir = $false }) }
+        $i++
+        $Sync.Progreso = 100 * $i / [Math]::Max(1, $hijos.Count)
+    }
+    $Sync.Datos = @{ Raiz = $raiz; Lista = @($res | Sort-Object @{ Expression = { $_.B }; Descending = $true }) }
+    Paso 'Listo! Tocá una carpeta para ver adentro' 100
+}
+
+# ---------- Restos de programas desinstalados ----------
+$tRestos = {
+    Log ''
+    Paso 'Buscando restos de programas que ya no están' -1
+    $instalados = New-Object System.Collections.ArrayList
+    foreach ($r in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall') {
+        foreach ($k in @(Get-ChildItem -LiteralPath $r -ErrorAction SilentlyContinue)) {
+            $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+            foreach ($t in @($p.DisplayName, $p.Publisher, $p.InstallLocation)) { if ($t) { [void]$instalados.Add(([string]$t).ToLower()) } }
+        }
+    }
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) { try { if ($p.Path) { [void]$instalados.Add($p.Path.ToLower()) } } catch {} }
+    $texto = $instalados -join '|'
+    $protegidas = 'microsoft|windows|google|mozilla|nvidia|amd|intel|realtek|common files|internet explorer|packages|programs|temp|crashdumps|comms|connecteddevicesplatform|d3dscache|virtualstore|optimizadorpc|steam|epic|riot|discord|whatsapp|zoom|spotify|adobe|java|oracle|dotnet|npm|pip|code|history|cache|nuget|squirrel|elevateddiagnostics|peerdistrepub|ssh|gnupg'
+    $res = New-Object System.Collections.ArrayList
+    $limite = (Get-Date).AddDays(-365)
+    $bases = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:APPDATA, $env:LOCALAPPDATA, $env:ProgramData)
+    foreach ($b in $bases) {
+        if (-not $b -or -not (Test-Path -LiteralPath $b)) { continue }
+        foreach ($d in @(Get-ChildItem -LiteralPath $b -Directory -Force -ErrorAction SilentlyContinue)) {
+            $n = $d.Name.ToLower()
+            if ($n -match $protegidas -or $n.Length -lt 4) { continue }
+            if ($texto.Contains($n) -or $texto.Contains($d.FullName.ToLower())) { continue }
+            if ($d.LastWriteTime -gt $limite) { continue }
+            $tam = Tamano-Carpeta $d.FullName
+            if ($tam -lt 5MB) { continue }
+            [void]$res.Add(@{ R = $d.FullName; N = $d.Name; B = $tam; F = $d.LastWriteTime })
+        }
+    }
+    $Sync.Datos = @($res | Sort-Object @{ Expression = { $_.B }; Descending = $true })
+    Paso ('Listo! ' + $res.Count + ' carpetas para revisar') 100
+}
+$tPapeleraCarpetas = {
+    Log ''
+    Paso 'Mandando las carpetas a la papelera' 10
+    foreach ($a in @($Arg)) {
+        try { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($a.R, 'OnlyErrorDialogs', 'SendToRecycleBin'); Log ('   A la papelera: ' + $a.N) } catch { Log ('   No se pudo: ' + $a.N) }
+    }
+    Log '   Si algo deja de andar, recuperá la carpeta desde la papelera.'
+    Paso 'Listo! Carpetas en la papelera' 100
+}
+
+# ---------- Limpieza automática semanal ----------
+$tAutoLimpieza = {
+    Log ''
+    $nombre = 'OptimizadorPC-LimpiezaSemanal'
+    if ($Arg -eq 'on') {
+        Paso 'Programando la limpieza semanal' 40
+        $script = [System.IO.Path]::Combine($CarpetaDatos, 'limpieza_semanal.ps1')
+        $contenido = @'
+function Vaciar($d, $f = '*') { if (-not (Test-Path -LiteralPath $d)) { return }; Get-ChildItem -LiteralPath $d -Filter $f -Recurse -Force -File -ErrorAction SilentlyContinue | ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop } catch {} } }
+Vaciar $env:TEMP
+Vaciar "$env:windir\Temp"
+Vaciar "$env:LOCALAPPDATA\Microsoft\Windows\Explorer" 'thumbcache_*.db'
+foreach ($d in "$env:LOCALAPPDATA\D3DSCache", "$env:LOCALAPPDATA\NVIDIA\DXCache", "$env:LOCALAPPDATA\NVIDIA\GLCache", "$env:LOCALAPPDATA\AMD\DxCache", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue", "$env:LOCALAPPDATA\CrashDumps") { Vaciar $d }
+net stop wuauserv /y | Out-Null; Vaciar "$env:windir\SoftwareDistribution\Download"; net start wuauserv | Out-Null
+'@
+        [System.IO.File]::WriteAllText($script, $contenido, (New-Object System.Text.UTF8Encoding($true)))
+        try {
+            $acc = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $script + '"')
+            $trg = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At '13:00'
+            $pri = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest
+            $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+            $null = Register-ScheduledTask -TaskName $nombre -Action $acc -Trigger $trg -Principal $pri -Settings $set -Force
+            Log '   Todos los domingos a la tarde (o la próxima vez que prendas la PC) se borran los temporales solos.'
+            Paso 'Listo! Limpieza semanal activada' 100
+        } catch { Log ('   No se pudo programar: ' + $_.Exception.Message); Paso 'No se pudo activar' 100 }
+    } else {
+        Paso 'Quitando la limpieza semanal' 40
+        try { Unregister-ScheduledTask -TaskName $nombre -Confirm:$false -ErrorAction Stop } catch {}
+        Paso 'Listo! Limpieza semanal desactivada' 100
+    }
+}
+
+# ---------- Detectar juegos solos ----------
+$tDetectarJuegos = {
+    Log ''
+    Paso 'Buscando tus juegos de Steam, Epic y Riot' -1
+    $encontrados = New-Object System.Collections.ArrayList
+    $malo = 'unins|crash|setup|redist|vc_|vcredist|dxsetup|helper|report|launcher|update|installer|dotnet|cefprocess|easyanticheat|battleye|ue4prereq|uninstall'
+    function Mejor-Exe([string]$dir) {
+        $ex = @(Get-ChildItem -LiteralPath $dir -Filter '*.exe' -Recurse -Depth 3 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $malo })
+        if ($ex.Count -eq 0) { return $null }
+        return ($ex | Sort-Object Length -Descending | Select-Object -First 1).FullName
+    }
+    # Steam
+    $steam = Leer-Reg 'HKCU:\Software\Valve\Steam' 'SteamPath'
+    if ($steam) {
+        $libs = @(($steam -replace '/', '\'))
+        $vdf = [System.IO.Path]::Combine(($steam -replace '/', '\'), 'steamapps\libraryfolders.vdf')
+        if (Test-Path -LiteralPath $vdf) { foreach ($m in [regex]::Matches([System.IO.File]::ReadAllText($vdf), '"path"\s+"([^"]+)"')) { $libs += ($m.Groups[1].Value -replace '\\\\', '\') } }
+        foreach ($l in ($libs | Select-Object -Unique)) {
+            foreach ($acf in @(Get-ChildItem -LiteralPath ([System.IO.Path]::Combine($l, 'steamapps')) -Filter 'appmanifest_*.acf' -ErrorAction SilentlyContinue)) {
+                $t = [System.IO.File]::ReadAllText($acf.FullName)
+                if ($t -match '"installdir"\s+"([^"]+)"') {
+                    $dir = [System.IO.Path]::Combine($l, 'steamapps\common', $matches[1])
+                    if ($matches[1] -match 'Steamworks|Redist|Proton|SteamVR') { continue }
+                    if (Test-Path -LiteralPath $dir) { $e = Mejor-Exe $dir; if ($e) { [void]$encontrados.Add($e); Log ('   Steam: ' + [System.IO.Path]::GetFileNameWithoutExtension($e)) } }
+                }
+            }
+        }
+    }
+    # Epic
+    $man = "$env:ProgramData\Epic\EpicGamesLauncher\Data\Manifests"
+    foreach ($it in @(Get-ChildItem -LiteralPath $man -Filter '*.item' -ErrorAction SilentlyContinue)) {
+        try {
+            $j = [System.IO.File]::ReadAllText($it.FullName) | ConvertFrom-Json
+            $e = [System.IO.Path]::Combine($j.InstallLocation, $j.LaunchExecutable)
+            if (Test-Path -LiteralPath $e) { [void]$encontrados.Add($e); Log ('   Epic: ' + $j.DisplayName) }
+        } catch {}
+    }
+    # Riot y otros conocidos
+    foreach ($e in 'C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe', 'C:\Riot Games\League of Legends\Game\League of Legends.exe') {
+        if (Test-Path -LiteralPath $e) { [void]$encontrados.Add($e); Log ('   Riot: ' + [System.IO.Path]::GetFileNameWithoutExtension($e)) }
+    }
+    $Sync.Datos = @($encontrados | Select-Object -Unique)
+    Paso ('Listo! Se encontraron ' + @($Sync.Datos).Count + ' juegos') 100
+}
+
+# ---------- Drivers de la placa de video ----------
+$tDriversGPU = {
+    Log ''
+    Paso 'Revisando los drivers de la placa de video' 40
+    $links = @()
+    foreach ($v in @(Get-CimInstance Win32_VideoController)) {
+        $fecha = $null; try { $fecha = $v.DriverDate } catch {}
+        $dias = -1; if ($fecha) { $dias = [int]((Get-Date) - $fecha).TotalDays }
+        Log ('   ' + $v.Name)
+        Log ('      Versión: ' + $v.DriverVersion)
+        if ($dias -ge 0) {
+            Log ('      Del: ' + $fecha.ToString('dd/MM/yyyy') + ' (hace ' + $dias + ' días)')
+            if ($dias -gt 180) { Log '      Están viejos: conviene actualizarlos para más FPS y menos errores.' } else { Log '      Están bastante al día.' }
+        }
+        if ($v.Name -match 'NVIDIA') { $links += 'https://www.nvidia.com/es-la/geforce/drivers/' }
+        elseif ($v.Name -match 'AMD|Radeon') { $links += 'https://www.amd.com/es/support/download/drivers.html' }
+        elseif ($v.Name -match 'Intel') { $links += 'https://www.intel.la/content/www/xl/es/support/detect.html' }
+    }
+    $Sync.Datos = @{ Links = @($links | Select-Object -Unique) }
+    Paso 'Listo! Mirá el resultado en el detalle' 100
+}
+
+# ---------- Quién está conectado a mi red ----------
+$tMiRed = {
+    Log ''
+    Paso 'Buscando aparatos conectados a tu red' 5
+    $cfg = Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1
+    if (-not $cfg) { Log '   No hay una red activa.'; $Sync.Datos = @(); Paso 'No se encontró la red' 100; return }
+    $miIp = [string]$cfg.IPv4Address.IPAddress
+    $gw = [string]$cfg.IPv4DefaultGateway.NextHop
+    $base = $miIp.Substring(0, $miIp.LastIndexOf('.') + 1)
+    $tareas = @()
+    for ($i = 1; $i -le 254; $i++) { $p = New-Object System.Net.NetworkInformation.Ping; $tareas += , @(($base + $i), $p.SendPingAsync(($base + $i), 700)) }
+    $vivos = @{}
+    $n = 0
+    foreach ($t in $tareas) {
+        try { if ($t[1].Wait(1500) -and $t[1].Result.Status -eq 'Success') { $vivos[$t[0]] = 1 } } catch {}
+        $n++; if ($n % 25 -eq 0) { $Sync.Progreso = 5 + 60 * $n / 254 }
+    }
+    Paso 'Viendo quién es quién' 70
+    $vecinos = @(Get-NetNeighbor -InterfaceIndex $cfg.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like ($base + '*') -and $_.LinkLayerAddress -and $_.LinkLayerAddress -ne '00-00-00-00-00-00' -and $_.LinkLayerAddress -ne 'FF-FF-FF-FF-FF-FF' })
+    $ips = @{}
+    foreach ($v in $vecinos) { $ips[$v.IPAddress] = $v.LinkLayerAddress }
+    foreach ($k in $vivos.Keys) { if (-not $ips.ContainsKey($k)) { $ips[$k] = '' } }
+    $ips[$miIp] = ''
+    $res = New-Object System.Collections.ArrayList
+    foreach ($ip in $ips.Keys) {
+        $nom = ''
+        try { $tk = [System.Net.Dns]::GetHostEntryAsync($ip); if ($tk.Wait(800)) { $nom = $tk.Result.HostName } } catch {}
+        $tipo = 'Aparato'
+        if ($ip -eq $miIp) { $tipo = 'Esta PC' } elseif ($ip -eq $gw) { $tipo = 'Router' }
+        $mac = [string]$ips[$ip]
+        if ($mac -and $mac.Length -ge 2 -and ([Convert]::ToInt32($mac.Substring(0, 2), 16) -band 2)) { $tipo = $tipo + ' (dirección privada: celular o tablet)' }
+        [void]$res.Add(@{ Ip = $ip; Mac = $mac; Nom = $nom; Tipo = $tipo; Orden = [int]($ip.Split('.')[-1]) })
+    }
+    $Sync.Datos = @($res | Sort-Object { $_.Orden })
+    Log ('   Se encontraron ' + $res.Count + ' aparatos. Si hay alguno que no reconocés, cambiá la contraseña del WiFi.')
+    Paso ('Listo! ' + $res.Count + ' aparatos en tu red') 100
+}
+
+# ---------- Apps que vienen con Windows ----------
+$tAppsWin = {
+    Log ''
+    Paso 'Buscando apps de Windows que se pueden quitar' 40
+    $res = New-Object System.Collections.ArrayList
+    $inst = @(Get-AppxPackage -ErrorAction SilentlyContinue)
+    foreach ($a in $AppsWindows) {
+        $p = $inst | Where-Object { $_.Name -eq $a.P } | Select-Object -First 1
+        if ($p) { [void]$res.Add(@{ P = $a.P; N = $a.N; Ojo = $a.Ojo; Full = $p.PackageFullName }) }
+    }
+    $Sync.Datos = $res
+    Paso ('Listo! ' + $res.Count + ' apps se pueden quitar') 100
+}
+$tAppsWinQuitar = {
+    Log ''
+    Paso 'Quitando apps de Windows' 10
+    $i = 0
+    foreach ($a in @($Arg)) {
+        try { Remove-AppxPackage -Package $a.Full -ErrorAction Stop; Log ('   Quitada: ' + $a.N) } catch { Log ('   No se pudo quitar: ' + $a.N) }
+        $i++; $Sync.Progreso = 10 + 90 * $i / @($Arg).Count
+    }
+    Log '   Si alguna te hace falta, la volvés a instalar gratis desde la Microsoft Store.'
+    Paso 'Listo! Apps quitadas' 100
+}
+
+# ---------- Revisión de seguridad ----------
+$tSeguridad = {
+    Log ''
+    Paso 'Revisando la seguridad de la PC' 20
+    $res = New-Object System.Collections.ArrayList
+    function Item($t, $ok, $det) { [void]$res.Add(@{ T = $t; Ok = $ok; Det = $det }) }
+    $av = @()
+    try { $av = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop) } catch {}
+    $activo = $false; $nombres = @()
+    foreach ($x in $av) { $nombres += $x.displayName; $estado = [int]$x.productState; if ((($estado -shr 12) -band 0xF) -eq 1) { $activo = $true } }
+    if ($av.Count -eq 0) { Item 'Antivirus' $null 'No se pudo revisar' } else { Item 'Antivirus' $activo (($nombres -join ', ') + $(if ($activo) { ': prendido' } else { ': APAGADO' })) }
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+        if ($mp.AntivirusEnabled) {
+            $d = [int]((Get-Date) - $mp.AntivirusSignatureLastUpdated).TotalDays
+            Item 'Antivirus al día' ($d -le 7) ('Actualizado hace ' + $d + ' días')
+            $ua = $mp.QuickScanEndTime
+            if ($ua) { $du = [int]((Get-Date) - $ua).TotalDays; Item 'Último análisis' ($du -le 14) ('Hace ' + $du + ' días') }
+        }
+    } catch {}
+    $Sync.Progreso = 50
+    try {
+        $fw = @(Get-NetFirewallProfile -ErrorAction Stop)
+        $apag = @($fw | Where-Object { -not $_.Enabled } | ForEach-Object { $_.Name })
+        if ($apag.Count -eq 0) { Item 'Firewall' $true 'Prendido' } else { Item 'Firewall' $false ('Apagado en: ' + ($apag -join ', ')) }
+    } catch { Item 'Firewall' $null 'No se pudo revisar' }
+    try {
+        $hf = Get-HotFix -ErrorAction Stop | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1
+        $d = [int]((Get-Date) - $hf.InstalledOn).TotalDays
+        Item 'Windows actualizado' ($d -le 45) ('Última actualización hace ' + $d + ' días')
+    } catch { Item 'Windows actualizado' $null 'No se pudo revisar' }
+    $uac = Leer-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA'
+    Item 'Control de cuentas (UAC)' ($uac -ne 0) $(if ($uac -ne 0) { 'Prendido: Windows te pregunta antes de cambios importantes' } else { 'Apagado: cualquier programa puede cambiar todo' })
+    $pend = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+    Item 'Reinicio pendiente' (-not $pend) $(if ($pend) { 'Hay actualizaciones esperando que reinicies' } else { 'No hace falta reiniciar' })
+    $Sync.Datos = $res
+    Paso 'Listo! Revisión terminada' 100
+}
+$tAnalizar = {
+    Log ''
+    Paso 'Analizando la PC con el antivirus de Windows (análisis rápido)' -1
+    try { Start-MpScan -ScanType QuickScan -ErrorAction Stop; Log '   Análisis terminado. Si encontró algo, Windows te avisa.' } catch { Log '   No se pudo usar el antivirus de Windows (quizás usás otro antivirus).' }
+    Paso 'Listo! Análisis terminado' 100
+}
+
+# ---------- Deshacer ----------
+# $Arg = claves a deshacer
+$tDeshacer = {
+    Log ''
+    Paso 'Deshaciendo los cambios elegidos' 20
+    foreach ($k in @($Arg)) {
+        switch ($k) {
+            'dns' { $o = Leer-Originales; if ($o.ContainsKey('dns')) { foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)) { $c = [string]$a.ifIndex; if ($o['dns'].ContainsKey($c)) { try { if ($o['dns'][$c] -eq '__dhcp__') { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses } else { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @($o['dns'][$c] -split '[, ]+' | Where-Object { $_ }) } } catch {} } }; $o.Remove('dns'); Guardar-Originales $o }; Log '   DNS: automático' }
+            'bloqueo' { Desbloquear-Dominios $null 'OptimizadorPC'; Log '   Páginas: todas desbloqueadas' }
+            'conc' {
+                $ruta = [System.IO.Path]::Combine($CarpetaDatos, 'concentracion.json')
+                Desbloquear-Dominios $null 'OptimizadorPC-Concentracion'
+                try { if (([System.IO.File]::ReadAllText($ruta) | ConvertFrom-Json).Toast) { Desactivar-Ajuste 'toast' } } catch {}
+                Remove-Item -LiteralPath $ruta -Force -ErrorAction SilentlyContinue
+                try { Unregister-ScheduledTask -TaskName 'OptimizadorPC-FinConcentracion' -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+                Log '   Concentración: terminada'
+            }
+            'autolimpieza' { try { Unregister-ScheduledTask -TaskName 'OptimizadorPC-LimpiezaSemanal' -Confirm:$false -ErrorAction SilentlyContinue } catch {}; Log '   Limpieza semanal: desactivada' }
+            'servicios' { Desactivar-Ajuste 'servicios'; Log '   Servicios de Windows: encendidos como antes' }
+            default { Desactivar-Ajuste $k; if ($NombresAjustes.ContainsKey($k)) { Log ('   ' + $NombresAjustes[$k] + ': como antes') } }
+        }
+    }
+    Paso 'Listo! Cambios deshechos' 100
+}
+
+# ---------- Optimización completa ----------
+$tCompleta = {
+    Log ''
+    $antes = Libre-C
+    Log ('------------- ANTES: ' + (Tamano $antes) + ' libres en C: -------------')
+    Paso 'Paso 1 de 5: creando un punto de restauración (por seguridad)' -1
+    try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue } catch {}
+    try { Poner-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' 'SystemRestorePointCreationFrequency' 0 'DWord'; Checkpoint-Computer -Description 'Optimizador de PC (antes de optimizar)' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop; Log '   Punto de restauración creado.' } catch { Log '   No se pudo crear el punto de restauración (sigo igual).' }
+    Paso 'Paso 2 de 5: borrando archivos temporales' 20
+    foreach ($k in 'temp', 'wu', 'miniaturas', 'shaders', 'errores') {
+        $c = $CatsLimpieza | Where-Object { $_.K -eq $k } | Select-Object -First 1
+        if ($k -eq 'wu') { $null = Correr 'net.exe' 'stop wuauserv /y'; $null = Correr 'net.exe' 'stop bits /y' }
+        $f = '*'; if ($c.Filtro) { $f = $c.Filtro }
+        [double]$lib = 0
+        foreach ($d in (Resolver-Dirs $c.Dirs)) { $lib += Vaciar-Carpeta $d $f }
+        if ($k -eq 'wu') { $null = Correr 'net.exe' 'start wuauserv'; $null = Correr 'net.exe' 'start bits' }
+        Log ('   ' + $c.N + ': ' + (Tamano $lib))
+    }
+    Paso 'Paso 3 de 5: máximo rendimiento y modo juego' 60
+    foreach ($k in 'energia', 'gamemode', 'dvr') { Activar-Ajuste $k; Log ('   ' + $NombresAjustes[$k] + ': activado') }
+    Paso 'Paso 4 de 5: mejorando la conexión' 75
+    $null = Correr 'ipconfig.exe' '/flushdns'
+    Paso 'Paso 5 de 5: optimizando el disco' 85
+    # Primero se fija qué disco es: a un SSD NUNCA se lo desfragmenta
+    $tipo = ''
+    try {
+        $num = (Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ErrorAction Stop).DiskNumber
+        $tipo = [string](Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.DeviceId -eq [string]$num } | Select-Object -First 1).MediaType
+    } catch {}
+    if ($tipo -eq 'SSD') {
+        $null = Correr 'defrag.exe' "$env:SystemDrive /L"
+        Log '   Tu disco es SSD: solo se le avisó qué espacio está libre (no se desfragmenta).'
+    } elseif ($tipo -eq 'HDD') {
+        $null = Correr 'defrag.exe' "$env:SystemDrive /O"
+        Log '   Tu disco es HDD: se juntaron los pedacitos de los archivos para que lea más rápido.'
+    } else {
+        Log '   No se pudo saber qué tipo de disco es, así que por seguridad no se tocó.'
+    }
+    $despues = Libre-C
+    $ganado = [Math]::Max(0, $despues - $antes)
+    Log ('------------- DESPUÉS: ' + (Tamano $despues) + ' libres (+' + (Tamano $ganado) + ') -------------')
+    Log 'Todo lo que se activó está en Resumen > "Cambios activos", por si querés deshacer algo.'
+    $Sync.Datos = @{ Tipo = 'Optimización completa'; Liberado = $ganado }
+    Paso 'Listo! Optimización completa terminada' 100
+}
+
+$tRestaurarTodo = {
+    Log ''
+    Paso 'Volviendo todo como estaba' 10
+    $o = Leer-Originales
+    foreach ($k in @($o.Keys)) {
+        if ($k -eq 'dns') { continue }
+        Desactivar-Ajuste $k
+        if ($NombresAjustes.ContainsKey($k)) { Log ('   ' + $NombresAjustes[$k] + ': como antes') }
+    }
+    $o = Leer-Originales
+    if ($o.ContainsKey('dns')) {
+        foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)) { $c = [string]$a.ifIndex; if ($o['dns'].ContainsKey($c)) { try { if ($o['dns'][$c] -eq '__dhcp__') { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses } else { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @($o['dns'][$c] -split '[, ]+' | Where-Object { $_ }) } } catch {} } }
+        $o.Remove('dns'); Guardar-Originales $o; Log '   DNS: automático'
+    }
+    Desbloquear-Dominios $null 'OptimizadorPC-Concentracion'
+    Remove-Item -LiteralPath ([System.IO.Path]::Combine($CarpetaDatos, 'concentracion.json')) -Force -ErrorAction SilentlyContinue
+    try { Unregister-ScheduledTask -TaskName 'OptimizadorPC-FinConcentracion' -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+    Log '   Las páginas que bloqueaste a mano siguen bloqueadas (se quitan en Internet > Bloquear webs).'
+    Paso 'Listo! Todo volvió a como estaba. Reiniciá la PC para que se note del todo.' 100
+}
+
+
+# ==========================================================
+#   Colores y letras
+# ==========================================================
+function Color([string]$h) { return [System.Drawing.ColorTranslator]::FromHtml($h) }
+$cFondo = Color '#071230'
+$cLateral = Color '#050d26'
+$cPanel = Color '#0e1f4d'
+$cPanel2 = Color '#152a62'
+$cHover = Color '#1c3678'
+$cBorde = Color '#2b4790'
+$cAcento = Color '#2f7bff'
+$cAcentoHover = Color '#5a9bff'
+$cAcentoSuave = Color '#9cc8ff'
+$cTexto = Color '#f4f7ff'
+$cTexto2 = Color '#a3b4da'
+$cVerde = Color '#3ddc84'
+$cRojo = Color '#ff6b6b'
+$cAmarillo = Color '#ffc857'
+$cLogFondo = Color '#040a1f'
+
+$fNormal = New-Object System.Drawing.Font('Segoe UI', 10)
+$fDesc = New-Object System.Drawing.Font('Segoe UI', 9.5)
+$fChica = New-Object System.Drawing.Font('Segoe UI', 9)
+$fNegrita = New-Object System.Drawing.Font('Segoe UI Semibold', 10)
+$fSub = New-Object System.Drawing.Font('Segoe UI Semibold', 11.5)
+$fTitulo = New-Object System.Drawing.Font('Segoe UI Light', 21)
+$fGrande = New-Object System.Drawing.Font('Segoe UI Semibold', 17)
+$fEnorme = New-Object System.Drawing.Font('Segoe UI Semibold', 30)
+$fLog = New-Object System.Drawing.Font('Consolas', 10)
+$fIconos = $null
+try {
+    $hay = (New-Object System.Drawing.Text.InstalledFontCollection).Families | Where-Object { $_.Name -eq 'Segoe MDL2 Assets' }
+    if ($hay) { $fIconos = New-Object System.Drawing.Font('Segoe MDL2 Assets', 14) }
+} catch {}
+
+$FlagsTexto = [System.Windows.Forms.TextFormatFlags]'VerticalCenter, Left, EndEllipsis, NoPrefix, SingleLine'
+$FlagsCentro = [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, WordBreak, NoPrefix'
+
+# Pinceles guardados para no crearlos a cada rato
+$script:Pinceles = @{}
+function Pincel($color) {
+    $k = $color.ToArgb()
+    if (-not $script:Pinceles.ContainsKey($k)) { $script:Pinceles[$k] = New-Object System.Drawing.SolidBrush($color) }
+    return $script:Pinceles[$k]
+}
+
+function Ruta-Redonda([float]$x, [float]$y, [float]$w, [float]$h, [float]$rad) {
+    $p = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $d = [Math]::Min($rad * 2, [Math]::Min($w, $h))
+    if ($d -le 0) { $p.AddRectangle((New-Object System.Drawing.RectangleF($x, $y, $w, $h))); return $p }
+    $p.AddArc($x, $y, $d, $d, 180, 90)
+    $p.AddArc($x + $w - $d, $y, $d, $d, 270, 90)
+    $p.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90)
+    $p.AddArc($x, $y + $h - $d, $d, $d, 90, 90)
+    $p.CloseFigure()
+    return $p
+}
+
+function Doble-Buffer($c) {
+    [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic,Instance').SetValue($c, $true, $null)
+}
+
+# ==========================================================
+#   Temas de color (metal mate, tipo aluminio anodizado)
+# ==========================================================
+$Temas = [ordered]@{
+    'Azul' = @('#2f7bff', '#5a9bff', '#9cc8ff')
+    'Violeta' = @('#7c5cff', '#a77bff', '#c3b4ff')
+    'Celeste' = @('#0ea5c6', '#2cc6e4', '#9fe7f5')
+    'Verde'   = @('#1fa855', '#3dcc75', '#a6efc2')
+    'Rojo'    = @('#e0403f', '#f26b6a', '#ffb0ae')
+    'Naranja' = @('#ea6a12', '#fb8c3c', '#ffc694')
+    'Dorado'  = @('#c4961a', '#e2b84a', '#f2dc9c')
+    'Rosa'    = @('#d9408c', '#f064ab', '#f9b6d7')
+    'Grafito' = @('#7d8798', '#a6afbd', '#d3d8e0')
+}
+$cAcento2 = Color '#5a9bff'
+$script:TemaActual = 'Azul'
+
+function Aclarar($c, [int]$n) { return [System.Drawing.Color]::FromArgb($c.A, [Math]::Max(0, [Math]::Min(255, $c.R + $n)), [Math]::Max(0, [Math]::Min(255, $c.G + $n)), [Math]::Max(0, [Math]::Min(255, $c.B + $n))) }
+# Texto que se lea bien sobre un color (blanco o casi negro)
+function Texto-Sobre($c) {
+    $lum = (0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B)
+    if ($lum -gt 165) { return (Color '#14161c') } else { return [System.Drawing.Color]::White }
+}
+# Relleno metalizado mate: degradé suave de arriba a abajo y un borde de luz muy sutil
+function Pintar-Metal($g, $ruta, [float]$y, [float]$h, $base, [int]$luz = 14) {
+    $rect = New-Object System.Drawing.RectangleF(0, $y, 10, [Math]::Max(1, $h))
+    $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush($rect, (Aclarar $base $luz), (Aclarar $base (-[int]($luz * 0.8))), [single]90)
+    $g.FillPath($grad, $ruta)
+    $grad.Dispose()
+    $lapiz = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(26, 255, 255, 255), 1)
+    $g.DrawPath($lapiz, $ruta)
+    $lapiz.Dispose()
+}
+
+# Color de fondo real detrás de un control (saltea los transparentes)
+function Fondo-De($s) {
+    $p = $s.Parent
+    while ($p -and $p.BackColor.A -lt 255) { $p = $p.Parent }
+    if ($p) { return $p.BackColor } else { return $cFondo }
+}
+
+# Botón propio: esquinas redondeadas, metal mate y brillo al pasar el mouse
+$script:EstBtn = @{}
+function New-Boton([string]$texto, [int]$w, [int]$h, [bool]$principal = $false) {
+    $b = New-Object System.Windows.Forms.UserControl
+    Doble-Buffer $b
+    $b.Size = New-Object System.Drawing.Size($w, $h)
+    $b.Text = $texto
+    $b.Font = $fNormal
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $script:EstBtn[$b] = @{ P = $principal; C = $null; Hover = $false; Abajo = $false }
+    $b.Add_Paint({ param($s, $e) Pintar-Boton $s $e.Graphics })
+    $b.Add_MouseEnter({ $script:EstBtn[$this].Hover = $true; $this.Invalidate() })
+    $b.Add_MouseLeave({ $script:EstBtn[$this].Hover = $false; $script:EstBtn[$this].Abajo = $false; $this.Invalidate() })
+    $b.Add_MouseDown({ $script:EstBtn[$this].Abajo = $true; $this.Invalidate() })
+    $b.Add_MouseUp({ $script:EstBtn[$this].Abajo = $false; $this.Invalidate() })
+    $b.Add_TextChanged({ $this.Invalidate() })
+    $b.Add_Resize({ $this.Invalidate() })
+    Estilo-Boton $b $principal
+    return $b
+}
+function Estilo-Boton($b, [bool]$principal, $color = $null) {
+    if (-not $script:EstBtn.ContainsKey($b)) { return }
+    $st = $script:EstBtn[$b]
+    $st.P = $principal
+    $st.C = $color
+    if ($principal -or $color) { $b.Font = $fNegrita } else { $b.Font = $fNormal }
+    $b.Invalidate()
+}
+function Pintar-Boton($s, $g) {
+    $st = $script:EstBtn[$s]
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear((Fondo-De $s))
+    $w = $s.ClientSize.Width; $h = $s.ClientSize.Height
+    if ($w -lt 4 -or $h -lt 4) { return }
+    $ruta = Ruta-Redonda 0.5 0.5 ($w - 1.5) ($h - 1.5) 9
+    $extra = 0
+    if ($st.Hover) { $extra = 16 }
+    if ($st.Abajo) { $extra = -14 }
+    if ($st.C) {
+        $base = Aclarar $st.C $extra
+        Pintar-Metal $g $ruta 0 $h $base 16
+        $txtCol = Texto-Sobre $base
+    } elseif ($st.P) {
+        $base = Aclarar $cAcento $extra
+        Pintar-Metal $g $ruta 0 $h $base 20
+        $txtCol = Texto-Sobre $base
+    } else {
+        $base = $cPanel2
+        if ($st.Hover) { $base = $cHover }
+        Pintar-Metal $g $ruta 0 $h $base 10
+        if ($st.Hover) {
+            $lapiz = New-Object System.Drawing.Pen($cAcento, 1)
+            $g.DrawPath($lapiz, $ruta)
+            $lapiz.Dispose()
+        }
+        $txtCol = $cTexto
+    }
+    $ruta.Dispose()
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $s.Font, (New-Object System.Drawing.Rectangle(6, 0, ($w - 12), $h)), $txtCol, [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, EndEllipsis, NoPrefix, SingleLine')
+}
+
+# Tarjeta tipo vidrio oscuro: al pasar el mouse brilla el borde y se agranda un poco
+$script:TarjetasBrillo = New-Object System.Collections.ArrayList
+$script:TarjetaHover = $null
+function Pintar-Tarjeta($s, $g, $col = $null) {
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear((Fondo-De $s))
+    if (-not $col) { $col = $s.BackColor }
+    $hov = [object]::ReferenceEquals($script:TarjetaHover, $s)
+    $m = 3; if ($hov) { $m = 1 }
+    $w = $s.Width - 2 * $m - 1; $h = $s.Height - 2 * $m - 1
+    if ($hov) {
+        for ($k = 1; $k -le 3; $k++) {
+            $gl = Ruta-Redonda ($m - $k * 0.5 + 0.5) ($m - $k * 0.5 + 0.5) ($w + $k - 1) ($h + $k - 1) (14 + $k)
+            $lap = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(70 - $k * 18, $cAcentoSuave), 2)
+            $g.DrawPath($lap, $gl); $lap.Dispose(); $gl.Dispose()
+        }
+    }
+    $ruta = Ruta-Redonda ($m + 0.5) ($m + 0.5) $w $h 14
+    $base = $col; if ($hov) { $base = Aclarar $col 8 }
+    Pintar-Metal $g $ruta $m $h $base 9
+    $bc = [System.Drawing.Color]::FromArgb(70, $cBorde); if ($hov) { $bc = [System.Drawing.Color]::FromArgb(230, $cAcentoSuave) }
+    $lap = New-Object System.Drawing.Pen($bc, 1.2); $g.DrawPath($lap, $ruta); $lap.Dispose()
+    # línea de luz arriba (efecto vidrio)
+    $lap = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(40, 255, 255, 255), 1)
+    $g.DrawLine($lap, ($m + 14), ($m + 1.5), ($m + $w - 14), ($m + 1.5)); $lap.Dispose()
+    $ruta.Dispose()
+}
+function New-Tarjeta($padre, [int]$y, [int]$h) {
+    $c = New-Object System.Windows.Forms.Panel
+    Doble-Buffer $c
+    $c.BackColor = $cPanel
+    $c.Location = New-Object System.Drawing.Point(0, $y)
+    $c.Size = New-Object System.Drawing.Size(400, $h)
+    $c.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
+    $c.Add_Resize({ $this.Invalidate() })
+    $padre.Controls.Add((Reg $c 'full'))
+    [void]$script:TarjetasBrillo.Add($c)
+    return $c
+}
+# Se fija qué tarjeta tiene el mouse encima (se llama desde el reloj)
+function Revisar-HoverTarjetas {
+    $pos = [System.Windows.Forms.Control]::MousePosition
+    $nueva = $null
+    foreach ($c in $script:TarjetasBrillo) {
+        if (-not $c.Visible -or -not $c.Parent -or -not $c.Parent.Visible) { continue }
+        try { if ($c.RectangleToScreen($c.ClientRectangle).Contains($pos)) { $nueva = $c; break } } catch {}
+    }
+    if (-not [object]::ReferenceEquals($nueva, $script:TarjetaHover)) {
+        $vieja = $script:TarjetaHover
+        $script:TarjetaHover = $nueva
+        if ($vieja) { $vieja.Invalidate($true) }
+        if ($nueva) { $nueva.Invalidate($true) }
+    }
+}
+
+function New-Texto([string]$texto, [int]$x, [int]$y, [int]$w, [int]$h, $fuente, $color) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $texto
+    $l.Location = New-Object System.Drawing.Point($x, $y)
+    $l.Size = New-Object System.Drawing.Size($w, $h)
+    $l.Font = $fuente
+    $l.ForeColor = $color
+    $l.BackColor = [System.Drawing.Color]::Transparent
+    $l.UseMnemonic = $false
+    return $l
+}
+
+# ==========================================================
+#   Acomodo automático: todo se estira según el tamaño de la ventana
+# ==========================================================
+$script:Layout = New-Object System.Collections.ArrayList
+# W: 'full' (hasta el borde derecho), 'h0' / 'h1' (mitad izquierda / derecha)
+# Abajo: distancia desde abajo (0 = no). Llenar: dejar ese espacio abajo y ocupar el resto (-1 = no)
+function Reg($c, [string]$w = '', [int]$abajo = 0, [int]$llenar = -1, [int]$der = 0) {
+    [void]$script:Layout.Add(@{ C = $c; W = $w; Abajo = $abajo; Llenar = $llenar; Der = $der })
+    return $c
+}
+function Aplicar-Layout {
+    foreach ($e in $script:Layout) {
+        $c = $e.C
+        $p = $c.Parent
+        if (-not $p -or -not $p.Visible) { continue }
+        $W = $p.ClientSize.Width
+        $H = $p.ClientSize.Height
+        switch ($e.W) {
+            'full' { $c.Width = [Math]::Max(40, $W - $c.Left - $e.Der) }
+            'h0' { $c.Left = 0; $c.Width = [int](($W - 10) / 2) }
+            'h1' { $c.Width = [int](($W - 10) / 2); $c.Left = $W - $c.Width }
+            'der' { $c.Left = [Math]::Max(0, $W - $c.Width - $e.Der) }
+        }
+        if ($e.Abajo -gt 0) { $c.Top = [Math]::Max(0, $H - $e.Abajo) }
+        if ($e.Llenar -ge 0) { $c.Height = [Math]::Max(60, $H - $c.Top - $e.Llenar) }
+    }
+}
+
+# ==========================================================
+#   Lista propia (con casillas, estado de color y barra de desplazamiento con estilo de la app)
+# ==========================================================
+function New-ListaLinda([bool]$checks, [int]$fila = 38, $fuente = $null, [string]$vacio = '') {
+    $c = New-Object System.Windows.Forms.UserControl
+    $c.BackColor = $cPanel
+    if ($fuente) { $c.Font = $fuente } else { $c.Font = $fNormal }
+    Doble-Buffer $c
+    $c.Tag = @{
+        Items = (New-Object System.Collections.ArrayList); Vis = (New-Object System.Collections.ArrayList)
+        Filtro = $null; Scroll = 0.0; Fila = $fila; Checks = $checks; Hover = -1
+        Arrastre = $false; ArrY = 0; ArrS = 0.0; Vacio = $vacio; SobreBarra = $false
+        Log = $false; BtnTodas = $null; AlSoltar = $null; AlCambiar = $null; AlTocar = $null
+    }
+    $c.Add_Paint({ param($s, $e) Pintar-Lista $s $e.Graphics })
+    $c.Add_MouseWheel({ param($s, $e) Lista-Desplazar $s (-$e.Delta / 120 * $s.Tag.Fila * 3) })
+    $c.Add_MouseEnter({ [void]$this.Focus() })
+    $c.Add_MouseLeave({ $this.Tag.Hover = -1; $this.Tag.SobreBarra = $false; $this.Invalidate() })
+    $c.Add_MouseUp({ $this.Tag.Arrastre = $false; $this.Invalidate() })
+    $c.Add_Resize({ Lista-Ajustar $this; $this.Invalidate() })
+    $c.Add_MouseMove({
+        param($s, $e)
+        $t = $s.Tag
+        $h = $s.ClientSize.Height
+        if ($t.Arrastre) {
+            $b = Lista-Barra $s
+            $total = $t.Vis.Count * $t.Fila
+            $rango = $h - $b.H
+            if ($rango -gt 0) { $t.Scroll = $t.ArrS + ($e.Y - $t.ArrY) * ($total - $h) / $rango }
+            Lista-Ajustar $s; $s.Invalidate(); return
+        }
+        $b = Lista-Barra $s
+        $sobre = $b.Hay -and ($e.X -ge $s.ClientSize.Width - 16)
+        $hov = -1
+        if (-not $sobre) {
+            $i = [int][Math]::Floor(($e.Y + $t.Scroll) / $t.Fila)
+            if ($i -ge 0 -and $i -lt $t.Vis.Count) { $hov = $i }
+        }
+        if ($hov -ne $t.Hover -or $sobre -ne $t.SobreBarra) {
+            $t.Hover = $hov; $t.SobreBarra = $sobre
+            if ($t.Checks -and $hov -ge 0) { $s.Cursor = [System.Windows.Forms.Cursors]::Hand } else { $s.Cursor = [System.Windows.Forms.Cursors]::Default }
+            $s.Invalidate()
+        }
+    })
+    $c.Add_MouseDown({
+        param($s, $e)
+        if ($e.Button -ne 'Left') { return }
+        $t = $s.Tag
+        $b = Lista-Barra $s
+        if ($b.Hay -and $e.X -ge $s.ClientSize.Width - 16) {
+            if ($e.Y -ge $b.Y -and $e.Y -le $b.Y + $b.H) { $t.Arrastre = $true; $t.ArrY = $e.Y; $t.ArrS = $t.Scroll }
+            elseif ($e.Y -lt $b.Y) { Lista-Desplazar $s (-$s.ClientSize.Height) }
+            else { Lista-Desplazar $s ($s.ClientSize.Height) }
+            return
+        }
+        if (-not $t.Checks) {
+            $i = [int][Math]::Floor(($e.Y + $t.Scroll) / $t.Fila)
+            if ($t.AlTocar -and $i -ge 0 -and $i -lt $t.Vis.Count) { & $t.AlTocar $t.Vis[$i] }
+            return
+        }
+        $i = [int][Math]::Floor(($e.Y + $t.Scroll) / $t.Fila)
+        if ($i -ge 0 -and $i -lt $t.Vis.Count) {
+            $t.Vis[$i].M = -not $t.Vis[$i].M
+            Lista-BotonTodas $s
+            if ($t.AlCambiar) { & $t.AlCambiar $t.Vis[$i] }
+            $s.Invalidate()
+        }
+    })
+    return $c
+}
+
+function Lista-Barra($c) {
+    $t = $c.Tag
+    $h = $c.ClientSize.Height
+    $total = $t.Vis.Count * $t.Fila
+    if ($total -le $h -or $h -le 0) { return @{ Hay = $false; Y = 0; H = 0 } }
+    $bh = [Math]::Max(36, $h * $h / $total)
+    $by = ($h - $bh) * $t.Scroll / ($total - $h)
+    return @{ Hay = $true; Y = $by; H = $bh }
+}
+function Lista-Ajustar($c) {
+    $t = $c.Tag
+    $max = [Math]::Max(0, $t.Vis.Count * $t.Fila - $c.ClientSize.Height)
+    if ($t.Scroll -gt $max) { $t.Scroll = $max }
+    if ($t.Scroll -lt 0) { $t.Scroll = 0 }
+}
+function Lista-Desplazar($c, [double]$d) { $c.Tag.Scroll += $d; Lista-Ajustar $c; $c.Invalidate() }
+
+function Lista-Recalcular($c) {
+    $t = $c.Tag
+    $t.Vis.Clear()
+    foreach ($it in $t.Items) { if (-not $t.Filtro -or $it.G -eq $t.Filtro -or ($it.G2 -and $it.G2 -eq $t.Filtro)) { [void]$t.Vis.Add($it) } }
+    Lista-Ajustar $c
+    Lista-BotonTodas $c
+    $c.Invalidate()
+}
+function Lista-Poner($c, $items) {
+    $t = $c.Tag
+    $t.Items.Clear()
+    foreach ($i in $items) { [void]$t.Items.Add($i) }
+    $t.Scroll = 0
+    Lista-Recalcular $c
+}
+function Lista-Filtrar($c, $g) {
+    $t = $c.Tag
+    foreach ($it in $t.Items) { $it.M = $false }
+    $t.Filtro = $g
+    $t.Scroll = 0
+    Lista-Recalcular $c
+}
+function Lista-Marcadas($c) {
+    $r = @()
+    foreach ($it in $c.Tag.Vis) { if ($it.M) { $r += , $it.D } }
+    return , $r
+}
+function Lista-MarcarTodas($c) {
+    $t = $c.Tag
+    if ($t.Vis.Count -eq 0) { return }
+    $todas = $true
+    foreach ($it in $t.Vis) { if (-not $it.M) { $todas = $false; break } }
+    foreach ($it in $t.Vis) { $it.M = -not $todas }
+    Lista-BotonTodas $c
+    $c.Invalidate()
+}
+function Lista-BotonTodas($c) {
+    $t = $c.Tag
+    if (-not $t.BtnTodas) { return }
+    $todas = ($t.Vis.Count -gt 0)
+    foreach ($it in $t.Vis) { if (-not $it.M) { $todas = $false; break } }
+    if ($todas) { $t.BtnTodas.Text = 'Desmarcar todas' } else { $t.BtnTodas.Text = 'Marcar todas' }
+}
+
+# Registro (panel de la derecha): agrega una línea, cortándola si es muy larga
+function Lista-Log($c, [string]$linea) {
+    $t = $c.Tag
+    $color = $cTexto
+    if ($linea -match '^\s*(Listo|LISTO)') { $color = $cVerde }
+    elseif ($linea -match '(?i)^\s*(error|no se pudo|ojo|no hay)') { $color = $cRojo }
+    elseif ($linea -match '^\s{3}') { $color = Color '#c3c8d4' }
+    elseif ($linea -match '^-{3,}|^(ANTES|DESPUÉS):?') { $color = $cAcentoSuave }
+    # Se mide el ancho real de las letras (cambia según el zoom de Windows)
+    if (-not $t.AnchoLetra) { $t.AnchoLetra = [System.Windows.Forms.TextRenderer]::MeasureText(('M' * 40), $c.Font, (New-Object System.Drawing.Size(9999, 99)), [System.Windows.Forms.TextFormatFlags]'NoPadding').Width / 40.0 }
+    $max = [int][Math]::Max(20, [Math]::Floor(($c.ClientSize.Width - 48) / $t.AnchoLetra) - 1)
+    $sangria = ''
+    if ($linea -match '^(\s+)') { $sangria = $matches[1] + '  ' }
+    $resto = $linea
+    $primera = $true
+    do {
+        $corte = $resto
+        if ($resto.Length -gt $max) {
+            $pos = $resto.LastIndexOf(' ', $max)
+            if ($pos -lt [int]($max / 2)) { $pos = $max }
+            $corte = $resto.Substring(0, $pos)
+            $resto = $sangria + $resto.Substring($pos).TrimStart()
+        } else { $resto = '' }
+        [void]$t.Items.Add(@{ T = $corte; TC = $color })
+        $primera = $false
+    } while ($resto.Length -gt 0 -and $resto.Trim().Length -gt 0)
+    if ($t.Items.Count -gt 4000) { $t.Items.RemoveRange(0, 1000) }
+}
+function Lista-AlFinal($c) {
+    $t = $c.Tag
+    $t.Scroll = [Math]::Max(0, $t.Items.Count * $t.Fila - $c.ClientSize.Height)
+    $c.Invalidate()
+}
+
+function Pintar-Lista($c, $g) {
+    $t = $c.Tag
+    $g.SmoothingMode = 'AntiAlias'
+    $w = $c.ClientSize.Width
+    $h = $c.ClientSize.Height
+    if ($t.Vis.Count -eq 0) {
+        if ($t.Vacio) {
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $t.Vacio, $fDesc, (New-Object System.Drawing.Rectangle(24, 0, ($w - 48), $h)), $cTexto2, $FlagsCentro)
+        }
+        return
+    }
+    $fila = $t.Fila
+    $ini = [int][Math]::Max(0, [Math]::Floor($t.Scroll / $fila))
+    $fin = [int][Math]::Min($t.Vis.Count - 1, [Math]::Floor(($t.Scroll + $h) / $fila))
+    $b = Lista-Barra $c
+    $derecha = $w - 8
+    if ($b.Hay) { $derecha = $w - 18 }
+    for ($i = $ini; $i -le $fin; $i++) {
+        $it = $t.Vis[$i]
+        $y = [int]($i * $fila - $t.Scroll)
+        if ($t.Checks) {
+            if ($it.M) { $g.FillRectangle((Pincel ([System.Drawing.Color]::FromArgb(38, $cAcento))), 0, $y, $w, $fila) }
+            elseif ($i -eq $t.Hover) { $g.FillRectangle((Pincel $cPanel2), 0, $y, $w, $fila) }
+            $g.FillRectangle((Pincel $cPanel2), 12, ($y + $fila - 1), ($w - 24), 1)
+        }
+        $x = 12
+        if ($t.Checks) {
+            $cy = $y + [int](($fila - 18) / 2)
+            $ruta = Ruta-Redonda $x $cy 18 18 4
+            if ($it.M) {
+                $g.FillPath((Pincel $cAcento), $ruta)
+                $lapiz = New-Object System.Drawing.Pen((Texto-Sobre $cAcento), 2.2)
+                $g.DrawLines($lapiz, [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF(($x + 4.5), ($cy + 9.5))), (New-Object System.Drawing.PointF(($x + 7.8), ($cy + 12.8))), (New-Object System.Drawing.PointF(($x + 13.8), ($cy + 5.8)))))
+                $lapiz.Dispose()
+            } else {
+                $g.FillPath((Pincel $cPanel2), $ruta)
+                $lapiz = New-Object System.Drawing.Pen($cBorde, 1.5)
+                $g.DrawPath($lapiz, $ruta)
+                $lapiz.Dispose()
+            }
+            $ruta.Dispose()
+            $x += 30
+        }
+        $limite = $derecha
+        if ($it.E) {
+            $sz = [System.Windows.Forms.TextRenderer]::MeasureText($it.E, $fChica)
+            $pw = $sz.Width + 14
+            $px = $derecha - $pw
+            $ruta = Ruta-Redonda $px ($y + [int](($fila - 24) / 2)) $pw 24 12
+            $g.FillPath((Pincel ([System.Drawing.Color]::FromArgb(40, $it.C))), $ruta)
+            $ruta.Dispose()
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $it.E, $fChica, (New-Object System.Drawing.Rectangle($px, $y, $pw, $fila)), $it.C, [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, NoPrefix, SingleLine')
+            $limite = $px - 10
+        }
+        $col = $cTexto
+        if ($it.TC) { $col = $it.TC }
+        [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$it.T, $c.Font, (New-Object System.Drawing.Rectangle($x, $y, [Math]::Max(10, $limite - $x), $fila)), $col, $FlagsTexto)
+    }
+    if ($b.Hay) {
+        $bw = 5
+        $bc = $cBorde
+        if ($t.SobreBarra -or $t.Arrastre) { $bw = 8; $bc = $cAcento }
+        $ruta = Ruta-Redonda ($w - $bw - 5) ($b.Y + 3) $bw ($b.H - 6) ($bw / 2)
+        $g.FillPath((Pincel $bc), $ruta)
+        $ruta.Dispose()
+    }
+}
+
+# ==========================================================
+#   Botones de opciones (uno elegido a la vez) y pestañas
+# ==========================================================
+function New-Segmentos($padre, [int]$x, [int]$y, $opciones, [scriptblock]$alElegir, [int]$alto = 36, $dato = $null) {
+    $g = @{ Botones = (New-Object System.Collections.ArrayList); Valor = $null; AlElegir = $alElegir; X = $x; Dato = $dato }
+    foreach ($o in $opciones) {
+        $b = New-Boton $o.Texto 100 $alto
+        $b.Location = New-Object System.Drawing.Point($x, $y)
+        $b.Tag = @{ G = $g; V = $o.Valor }
+        $b.Width = [System.Windows.Forms.TextRenderer]::MeasureText($o.Texto, $fNegrita).Width + 30
+        $b.Add_Click({ $tg = $this.Tag; Segmentos-Marcar $tg.G $tg.V; if ($tg.G.AlElegir) { & $tg.G.AlElegir $tg.V $tg.G.Dato } })
+        $padre.Controls.Add($b)
+        [void]$g.Botones.Add($b)
+        $x += $b.Width + 6
+    }
+    return $g
+}
+function Segmentos-Marcar($g, $v) {
+    $g.Valor = $v
+    foreach ($b in $g.Botones) {
+        if ($b.Tag.V -eq $v) { Estilo-Boton $b $true } else { Estilo-Boton $b $false }
+    }
+}
+function Segmentos-Textos($g, $textos) {
+    $x = $g.X
+    foreach ($b in $g.Botones) {
+        if ($textos.ContainsKey([string]$b.Tag.V)) { $b.Text = $textos[[string]$b.Tag.V] }
+        $b.Width = [System.Windows.Forms.TextRenderer]::MeasureText($b.Text, $fNegrita).Width + 30
+        $b.Left = $x
+        $x += $b.Width + 6
+    }
+}
+
+function New-Pestanas($sec, [int]$y, [string[]]$nombres) {
+    $p = @{ Botones = @{}; Paneles = @{}; Actual = $null; AlCambiar = $null }
+    $linea = New-Object System.Windows.Forms.Panel
+    $linea.Location = New-Object System.Drawing.Point(0, ($y + 41))
+    $linea.Size = New-Object System.Drawing.Size(300, 1)
+    $linea.BackColor = $cBorde
+    $sec.Controls.Add($linea)
+    $null = Reg $linea 'full'
+    $ind = New-Object System.Windows.Forms.Panel
+    $ind.Height = 3
+    $ind.BackColor = $cAcento
+    $sec.Controls.Add($ind)
+    $p.Ind = $ind
+    $x = 0
+    foreach ($n in $nombres) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = $n
+        $b.Font = $fNegrita
+        $b.FlatStyle = 'Flat'
+        $b.FlatAppearance.BorderSize = 0
+        $b.FlatAppearance.MouseOverBackColor = $cPanel
+        $b.FlatAppearance.MouseDownBackColor = $cPanel
+        $b.BackColor = [System.Drawing.Color]::Transparent
+        $b.ForeColor = $cTexto2
+        $b.UseVisualStyleBackColor = $false
+        $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $b.Size = New-Object System.Drawing.Size(([System.Windows.Forms.TextRenderer]::MeasureText($n, $fNegrita).Width + 26), 40)
+        $b.Location = New-Object System.Drawing.Point($x, $y)
+        $b.Tag = @{ P = $p; N = $n }
+        $b.Add_Click({ Pestana-Mostrar $this.Tag.P $this.Tag.N })
+        $sec.Controls.Add($b)
+        $p.Botones[$n] = $b
+        $x += $b.Width + 4
+        $sub = New-Object System.Windows.Forms.Panel
+        $sub.Location = New-Object System.Drawing.Point(0, ($y + 56))
+        $sub.Size = New-Object System.Drawing.Size(300, 300)
+        $sub.BackColor = [System.Drawing.Color]::Transparent
+        $sub.Visible = $false
+        $sec.Controls.Add($sub)
+        $null = Reg $sub 'full' 0 0
+        $p.Paneles[$n] = $sub
+    }
+    $ind.BringToFront()
+    Pestana-Mostrar $p $nombres[0] $true
+    return $p
+}
+function Pestana-Mostrar($p, [string]$n, [bool]$silencio = $false) {
+    foreach ($k in @($p.Paneles.Keys)) { $p.Paneles[$k].Visible = ($k -eq $n) }
+    foreach ($k in @($p.Botones.Keys)) {
+        $b = $p.Botones[$k]
+        if ($k -eq $n) { $b.ForeColor = $cTexto; $p.Ind.Location = New-Object System.Drawing.Point($b.Left, ($b.Bottom - 2)); $p.Ind.Width = $b.Width }
+        else { $b.ForeColor = $cTexto2 }
+    }
+    $p.Actual = $n
+    if (-not $silencio) {
+        Aplicar-Layout
+        if ($p.AlCambiar) { & $p.AlCambiar $n }
+    }
+}
+
+
+# ==========================================================
+#   Ventana principal
+# ==========================================================
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'Optimizador de PC'
+$form.Size = New-Object System.Drawing.Size(1180, 720)
+$form.MinimumSize = New-Object System.Drawing.Size(980, 620)
+$form.StartPosition = 'CenterScreen'
+$form.BackColor = $cFondo
+$form.ForeColor = $cTexto
+$form.Font = $fNormal
+$form.KeyPreview = $true
+Doble-Buffer $form
+
+$opciones = New-Object System.Windows.Forms.Panel
+$opciones.Dock = 'Fill'
+$opciones.Padding = New-Object System.Windows.Forms.Padding(28, 20, 24, 16)
+$opciones.BackColor = $cFondo
+
+$actividad = New-Object System.Windows.Forms.Panel
+$actividad.Dock = 'Right'
+$actividad.Width = 440
+$actividad.BackColor = $cPanel
+$actividad.Padding = New-Object System.Windows.Forms.Padding(20, 16, 14, 14)
+
+$estadoBar = New-Object System.Windows.Forms.FlowLayoutPanel
+$estadoBar.Dock = 'Top'
+$estadoBar.Height = 96
+$estadoBar.BackColor = $cFondo
+$estadoBar.WrapContents = $false
+$estadoBar.Padding = New-Object System.Windows.Forms.Padding(24, 12, 10, 6)
+
+$arriba = New-Object System.Windows.Forms.Panel
+$arriba.Dock = 'Top'
+$arriba.Height = 54
+$arriba.BackColor = $cLateral
+
+$lateral = New-Object System.Windows.Forms.Panel
+$lateral.Dock = 'None'
+$lateral.Visible = $false
+$lateral.Width = 236
+$lateral.BackColor = $cLateral
+
+$form.Controls.Add($opciones)
+$form.Controls.Add($actividad)
+$barraMenu = New-Object System.Windows.Forms.Panel
+$barraMenu.Dock = 'Top'
+$barraMenu.Height = 92
+$barraMenu.BackColor = $cLateral
+$barraMenu.Visible = $false
+Doble-Buffer $barraMenu
+$barraMenu.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics
+    $r = New-Object System.Drawing.RectangleF(0, 0, 10, $s.Height)
+    $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, (Aclarar $cLateral 6), $cFondo, [single]90)
+    $g.FillRectangle($grad, 0, 0, $s.Width, $s.Height); $grad.Dispose()
+})
+$form.Controls.Add($estadoBar)
+$form.Controls.Add($barraMenu)
+$form.Controls.Add($arriba)
+$form.Controls.Add($lateral)
+
+# --- Barra de arriba ---
+$lblTrabajo = New-Texto '' 24 15 520 26 $fNegrita $cAmarillo
+$arriba.Controls.Add($lblTrabajo)
+$derecha = New-Object System.Windows.Forms.FlowLayoutPanel
+$derecha.Dock = 'Right'
+$derecha.Width = 520
+$derecha.FlowDirection = 'RightToLeft'
+$derecha.WrapContents = $false
+$derecha.Padding = New-Object System.Windows.Forms.Padding(0, 10, 16, 0)
+$derecha.BackColor = [System.Drawing.Color]::Transparent
+$btnColor = New-Boton 'Apariencia' 110 34
+$btnColor.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+$lblConexion = New-Object System.Windows.Forms.Label
+$lblConexion.AutoSize = $false
+$lblConexion.Size = New-Object System.Drawing.Size(300, 34)
+$lblConexion.TextAlign = 'MiddleRight'
+$lblConexion.Font = $fNegrita
+$lblConexion.ForeColor = $cTexto2
+$derecha.Controls.Add($lblConexion)
+$lblConexion.BackColor = [System.Drawing.Color]::Transparent
+Doble-Buffer $arriba
+$arriba.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics
+    $r = New-Object System.Drawing.RectangleF(0, 0, 10, $s.Height)
+    $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, (Aclarar $cLateral 10), (Aclarar $cLateral -4), [single]90)
+    $g.FillRectangle($grad, 0, 0, $s.Width, $s.Height); $grad.Dispose()
+    $r2 = New-Object System.Drawing.RectangleF(0, 0, [Math]::Max(1, $s.Width), 2)
+    $grad2 = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r2, $cAcento, [System.Drawing.Color]::FromArgb(0, $cAcento), [single]0)
+    $g.FillRectangle($grad2, 0, ($s.Height - 2), $s.Width, 2); $grad2.Dispose()
+})
+$arriba.Add_Resize({ $this.Invalidate() })
+$arriba.Controls.Add($derecha)
+
+# --- Arriba a la izquierda: menú (☰) y volver a la pantalla de inicio ---
+function New-BotonBarra([int]$codigo, [string]$texto, [int]$x, [int]$w) {
+    $b = New-Object System.Windows.Forms.Panel
+    $b.Location = New-Object System.Drawing.Point($x, 9)
+    $b.Size = New-Object System.Drawing.Size($w, 36)
+    $b.BackColor = [System.Drawing.Color]::Transparent
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $b.Tag = @{ C = $codigo; T = $texto; H = $false; Activo = $false }
+    Doble-Buffer $b
+    $b.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+        if ($s.Tag.H -or $s.Tag.Activo) {
+            $r = Ruta-Redonda 0 0 ($s.Width - 1) ($s.Height - 1) 10
+            $g.FillPath((Pincel $cHover), $r)
+            $lp = New-Object System.Drawing.Pen($cAcentoSuave, 1)
+            $g.DrawPath($lp, $r); $lp.Dispose(); $r.Dispose()
+        }
+        $fi = $fIconos; $ic = [string][char]$s.Tag.C
+        if (-not $fi) { $fi = $fNegrita; $ic = '='; if ($s.Tag.T) { $ic = '<' } }
+        $fl = [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, NoPrefix'
+        if ($s.Tag.T) {
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $ic, $fi, (New-Object System.Drawing.Rectangle(8, 0, 26, $s.Height)), $cAcentoSuave, $fl)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Tag.T, $fNegrita, (New-Object System.Drawing.Rectangle(34, 0, ($s.Width - 40), $s.Height)), $cTexto, $fl)
+        } else {
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $ic, $fi, (New-Object System.Drawing.Rectangle(0, 0, $s.Width, $s.Height)), $cTexto, $fl)
+        }
+    })
+    $b.Add_MouseEnter({ $this.Tag.H = $true; $this.Invalidate() })
+    $b.Add_MouseLeave({ $this.Tag.H = $false; $this.Invalidate() })
+    $arriba.Controls.Add($b)
+    return $b
+}
+$btnHamb = New-BotonBarra 0xE700 '' 14 44
+$lblTrabajo.Left = 72
+$lblTrabajo.Width = 440
+function Ubicar-Menu {
+    $lateral.Location = New-Object System.Drawing.Point(0, $arriba.Height)
+    $lateral.Height = [Math]::Max(100, $form.ClientSize.Height - $arriba.Height)
+}
+function Cerrar-Menu {
+    if ($lateral.Visible) { $lateral.Visible = $false }
+    $btnHamb.Tag.Activo = $false; $btnHamb.Invalidate()
+}
+function Alternar-Menu {
+    if ($lateral.Visible) { Cerrar-Menu; return }
+    Ubicar-Menu
+    $lateral.Visible = $true
+    $lateral.BringToFront()
+    $btnHamb.Tag.Activo = $true; $btnHamb.Invalidate()
+}
+$btnHamb.Add_Click({ Alternar-Menu })
+$lateral.Add_Paint({
+    param($s, $e)
+    $lp = New-Object System.Drawing.Pen($cBorde, 1)
+    $e.Graphics.DrawLine($lp, ($s.Width - 1), 0, ($s.Width - 1), $s.Height); $lp.Dispose()
+})
+foreach ($zona in @($opciones, $actividad, $estadoBar)) { $zona.Add_MouseDown({ if ($lateral.Visible) { Cerrar-Menu } }) }
+$form.Add_KeyDown({ param($s, $e) if ($lateral.Visible -and $e.KeyCode -eq 'Escape') { Cerrar-Menu } })
+
+# --- Menú de la izquierda ---
+$secciones = @{}
+$botonesMenu = @{}
+$logo = New-Object System.Windows.Forms.Panel
+$logo.Dock = 'Top'
+$logo.Height = 100
+$logo.BackColor = $cLateral
+Doble-Buffer $logo
+$logo.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics
+    $g.SmoothingMode = 'AntiAlias'
+    $ruta = Ruta-Redonda 20 28 44 44 12
+    Pintar-Metal $g $ruta 28 44 $cAcento 22
+    $ruta.Dispose()
+    $ic = 'OC'; $fi = $fNegrita
+    if ($fIconos) { $ic = [string][char]0xE7F8; $fi = $fIconos }
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $ic, $fi, (New-Object System.Drawing.Rectangle(20, 28, 44, 44)), (Texto-Sobre $cAcento), [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, NoPrefix')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Optimizador', $fSub, (New-Object System.Drawing.Point(74, 30)), $cTexto)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'de PC', $fDesc, (New-Object System.Drawing.Point(75, 52)), $cAcentoSuave)
+})
+
+$menu = @(
+    @('Inicio', 0xE80F), @('Resumen', 0xE9D9), @('Rendimiento', 0xE945), @('Juegos', 0xE7FC), @('Limpieza', 0xE74D),
+    @('Internet', 0xE774), @('Productividad', 0xE823), @('Bienestar', 0xE734), @('Seguridad', 0xE72E), @('Herramientas', 0xE90F), @('Apariencia', 0xE790)
+)
+function Elegir-Menu([string]$n) {
+    if ($n -eq 'Inicio') { Cerrar-Menu; if ($script:VolverInicio) { & $script:VolverInicio }; return }
+    if ($n -eq 'Apariencia') { Cerrar-Menu; Abrir-Apariencia; return }
+    Mostrar-Seccion $n
+}
+$script:MenuHover = $null
+for ($i = $menu.Count - 1; $i -ge 0; $i--) {
+    $n = $menu[$i][0]
+    $it = New-Object System.Windows.Forms.Panel
+    $it.Dock = 'Top'
+    $it.Height = 52
+    $it.BackColor = $cLateral
+    $it.Cursor = [System.Windows.Forms.Cursors]::Hand
+    Doble-Buffer $it
+    $it.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics
+        $g.SmoothingMode = 'AntiAlias'
+        $n = $s.Tag
+        if ($script:SeccionActual -eq $n) {
+            $ruta = Ruta-Redonda 10 4 ($s.Width - 20) ($s.Height - 8) 10
+            Pintar-Metal $g $ruta 4 ($s.Height - 8) $cPanel2 12
+            $ruta.Dispose()
+            $barraM = Ruta-Redonda 10 12 4 ($s.Height - 24) 2
+            $g.FillPath((Pincel $cAcento), $barraM); $barraM.Dispose()
+        } elseif ($script:MenuHover -eq $n) {
+            $ruta = Ruta-Redonda 10 4 ($s.Width - 20) ($s.Height - 8) 10
+            $g.FillPath((Pincel $cPanel), $ruta); $ruta.Dispose()
+        }
+    })
+    $ico = New-Texto '' 26 0 30 52 $fNormal $cTexto2
+    if ($fIconos) { $ico.Text = [string][char]$menu[$i][1]; $ico.Font = $fIconos }
+    $ico.TextAlign = 'MiddleLeft'
+    $txt = New-Texto $n 60 0 160 52 $fSub $cTexto2
+    $txt.TextAlign = 'MiddleLeft'
+    $it.Controls.Add($ico)
+    $it.Controls.Add($txt)
+    foreach ($ctl in @($it, $ico, $txt)) {
+        $ctl.Tag = $n
+        $ctl.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $ctl.Add_Click({ Elegir-Menu $this.Tag })
+        $ctl.Add_MouseEnter({ $script:MenuHover = $this.Tag; $botonesMenu[$this.Tag].P.Invalidate() })
+        $ctl.Add_MouseLeave({ $script:MenuHover = $null; $botonesMenu[$this.Tag].P.Invalidate() })
+    }
+    $lateral.Controls.Add($it)
+    $botonesMenu[$n] = @{ P = $it; I = $ico; T = $txt }
+}
+$lateral.Controls.Add($logo)
+
+$fIconoGrande = $fNormal
+if ($fIconos) { $fIconoGrande = New-Object System.Drawing.Font('Segoe MDL2 Assets', 20) }
+$xm = 16
+foreach ($par in $menu) {
+    $n = $par[0]
+    $it = New-Object System.Windows.Forms.Panel
+    $it.Size = New-Object System.Drawing.Size(112, 80)
+    $it.Location = New-Object System.Drawing.Point($xm, 6)
+    $it.BackColor = $cLateral
+    $it.Cursor = [System.Windows.Forms.Cursors]::Hand
+    Doble-Buffer $it
+    $it.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics
+        $g.SmoothingMode = 'AntiAlias'
+        $g.Clear((Fondo-De $s))
+        $n = $s.Tag
+        if ($script:SeccionActual -eq $n) {
+            # brillo suave alrededor de la opción elegida
+            for ($k = 3; $k -ge 1; $k--) {
+                $glow = Ruta-Redonda (6 - $k * 2) (4 - $k * 2) ($s.Width - 12 + $k * 4) ($s.Height - 8 + $k * 4) (14 + $k * 2)
+                $lap = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(28 * (4 - $k), $cAcento), 2)
+                $g.DrawPath($lap, $glow); $lap.Dispose(); $glow.Dispose()
+            }
+            $ruta = Ruta-Redonda 6 4 ($s.Width - 12) ($s.Height - 8) 14
+            Pintar-Metal $g $ruta 4 ($s.Height - 8) $cPanel2 14
+            $lap = New-Object System.Drawing.Pen($cAcento, 1.5); $g.DrawPath($lap, $ruta); $lap.Dispose()
+            $ruta.Dispose()
+        } elseif ($script:MenuHover -eq $n) {
+            $ruta = Ruta-Redonda 6 4 ($s.Width - 12) ($s.Height - 8) 14
+            $g.FillPath((Pincel ([System.Drawing.Color]::FromArgb(150, $cPanel))), $ruta); $ruta.Dispose()
+        }
+    })
+    $ico = New-Texto '' 0 10 112 36 $fIconoGrande $cTexto2
+    if ($fIconos) { $ico.Text = [string][char]$par[1] }
+    $ico.TextAlign = 'MiddleCenter'
+    $txt = New-Texto $n 0 48 112 24 $fDesc $cTexto2
+    $txt.TextAlign = 'MiddleCenter'
+    $it.Controls.Add($ico)
+    $it.Controls.Add($txt)
+    foreach ($ctl in @($it, $ico, $txt)) {
+        $ctl.Tag = $n
+        $ctl.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $ctl.Add_Click({ Elegir-Menu $this.Tag })
+        $ctl.Add_MouseEnter({ $script:MenuHover = $this.Tag; $botonesMenu[$this.Tag].P2.Invalidate() })
+        $ctl.Add_MouseLeave({ $script:MenuHover = $null; $botonesMenu[$this.Tag].P2.Invalidate() })
+    }
+    $barraMenu.Controls.Add($it)
+    $botonesMenu[$n].P2 = $it; $botonesMenu[$n].I2 = $ico; $botonesMenu[$n].T2 = $txt
+    $xm += 116
+}
+
+# Cambiar entre menú arriba o a la izquierda
+function Poner-Menu([string]$modo) {
+    $barraMenu.Visible = $false
+    Cerrar-Menu
+    Ajustar-Tamanos
+}
+
+# --- Panel de la derecha: lo que está pasando ---
+$cabezaAct = New-Object System.Windows.Forms.Panel
+$cabezaAct.Dock = 'Top'
+$cabezaAct.Height = 182
+$cabezaAct.BackColor = $cPanel
+
+$cabezaAct.Controls.Add((New-Texto 'LO QUE ESTÁ PASANDO' 0 0 300 22 $fNegrita $cTexto2))
+$lblPct = New-Texto '' 0 18 150 50 $fEnorme $cTexto
+$cabezaAct.Controls.Add($lblPct)
+$lblFalta = New-Texto '' 150 34 250 28 $fSub $cAcentoSuave
+$cabezaAct.Controls.Add($lblFalta)
+$lblTiempo = New-Texto '' 0 64 400 22 $fNormal $cTexto2
+$cabezaAct.Controls.Add($lblTiempo)
+$barra = New-Object System.Windows.Forms.Panel
+$barra.Location = New-Object System.Drawing.Point(0, 92)
+$barra.Size = New-Object System.Drawing.Size(400, 14)
+$barra.BackColor = $cPanel2
+Doble-Buffer $barra
+$barra.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+    $g.Clear($cPanel)
+    $ruta = Ruta-Redonda 0 0 ($s.Width - 1) ($s.Height - 1) 7
+    $g.FillPath((Pincel $cPanel2), $ruta); $ruta.Dispose()
+})
+$relleno = New-Object System.Windows.Forms.Panel
+$relleno.Height = 14
+$relleno.Width = 0
+$relleno.Location = New-Object System.Drawing.Point(0, 0)
+$relleno.BackColor = $cAcento
+Doble-Buffer $relleno
+$relleno.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+    $g.Clear($cPanel2)
+    if ($s.Width -lt 3) { return }
+    $col = $cAcento
+    if ($s.BackColor.ToArgb() -eq $cVerde.ToArgb()) { $col = $cVerde }
+    $ruta = Ruta-Redonda 0 0 ($s.Width - 1) ($s.Height - 1) 7
+    Pintar-Metal $g $ruta 0 $s.Height $col 26
+    $ruta.Dispose()
+})
+$relleno.Add_Resize({ $this.Invalidate() })
+$relleno.Add_BackColorChanged({ $this.Invalidate() })
+$barra.Controls.Add($relleno)
+$cabezaAct.Controls.Add($barra)
+$lblPaso = New-Texto 'Elegí una opción del menú de arriba a la izquierda.' 0 114 400 44 $fSub $cTexto
+$cabezaAct.Controls.Add($lblPaso)
+$lblRegistro = New-Texto 'Detalle' 0 160 200 20 $fChica $cTexto2
+$cabezaAct.Controls.Add($lblRegistro)
+$btnCopiar = New-Boton 'Copiar detalle' 120 24
+$btnCopiar.Font = $fChica
+$btnCopiar.Location = New-Object System.Drawing.Point(280, 156)
+$cabezaAct.Controls.Add($btnCopiar)
+$btnCancelar = New-Boton 'Cancelar' 100 24
+$btnCancelar.Font = $fChica
+$btnCancelar.Location = New-Object System.Drawing.Point(170, 156)
+$btnCancelar.Visible = $false
+$cabezaAct.Controls.Add($btnCancelar)
+
+$txtLog = New-ListaLinda $false 20 $fLog ''
+$txtLog.BackColor = $cLogFondo
+$txtLog.Dock = 'Fill'
+$txtLog.Tag.Log = $true
+$txtLog.Tag.Vis = $txtLog.Tag.Items
+
+$actividad.Controls.Add($txtLog)
+$actividad.Controls.Add($cabezaAct)
+
+function Log-Pantalla([string]$t) { Lista-Log $txtLog $t; Lista-AlFinal $txtLog }
+
+function Ajustar-Tamanos {
+    $resto = $form.ClientSize.Width
+    $estadoBar.Visible = ($form.ClientSize.Height -ge 760)
+    if ($lateral.Visible) { Ubicar-Menu }
+    $actividad.Width = [Math]::Max(380, [int]($resto * 0.36))
+    $ancho = $actividad.Width - $actividad.Padding.Left - $actividad.Padding.Right
+    $barra.Width = $ancho
+    $lblPaso.Width = $ancho
+    $lblFalta.Width = $ancho - 150
+    $lblTiempo.Width = $ancho
+    $btnCopiar.Left = $ancho - $btnCopiar.Width
+    $btnCancelar.Left = $btnCopiar.Left - $btnCancelar.Width - 8
+    Aplicar-Layout
+    if ($capa.Visible) { $capa.Size = $form.ClientSize; Centrar-Capa }
+    if ($capaColor.Visible) { $capaColor.Size = $form.ClientSize; $cardColor.Left = [int](($capaColor.Width - $cardColor.Width) / 2); $cardColor.Top = [int](($capaColor.Height - $cardColor.Height) / 2) }
+}
+
+
+# ==========================================================
+#   ESTADO SIEMPRE VISIBLE (arriba)
+# ==========================================================
+$tarjetas = @{}
+foreach ($nt in @('Procesador', 'Memoria libre', 'Disco C libre', 'Prendida hace')) {
+    $tp = New-Object System.Windows.Forms.Panel
+    $tp.Size = New-Object System.Drawing.Size(170, 76)
+    $tp.Margin = New-Object System.Windows.Forms.Padding(0, 0, 10, 0)
+    $tp.BackColor = $cPanel
+    Doble-Buffer $tp
+    $tp.Add_Paint({
+        param($s, $e)
+        Pintar-Tarjeta $s $e.Graphics
+        $g = $e.Graphics
+        $r = Ruta-Redonda 14 0 36 3 1.5
+        $g.FillPath((Pincel $cAcento), $r); $r.Dispose()
+    })
+    $icoT = @{ 'Procesador' = 0xE9D9; 'Memoria libre' = 0xE964; 'Disco C libre' = 0xEDA2; 'Prendida hace' = 0xE823 }
+    if ($fIconos) {
+        $li = New-Texto ([string][char]$icoT[$nt]) 140 8 24 24 $fIconos $cAcentoSuave
+        $tp.Controls.Add($li)
+    }
+    $tp.Controls.Add((New-Texto $nt 14 10 130 20 $fDesc $cTexto2))
+    $v = New-Texto "-" 14 30 154 40 $fGrande $cTexto
+    $tp.Controls.Add($v)
+    $tarjetas[$nt] = $v
+    $estadoBar.Controls.Add($tp)
+}
+$infoPC = New-Object System.Windows.Forms.Panel
+$infoPC.Size = New-Object System.Drawing.Size(260, 76)
+$infoPC.BackColor = $cFondo
+$lblModelo = New-Texto '' 6 4 250 22 $fNegrita $cTexto
+$infoPC.Controls.Add($lblModelo)
+$lblActualizado = New-Texto 'Se actualiza sola' 6 26 250 20 $fChica $cTexto2
+$infoPC.Controls.Add($lblActualizado)
+$btnActualizar = New-Boton 'Actualizar' 110 26
+$btnActualizar.Location = New-Object System.Drawing.Point(6, 48)
+$btnActualizar.Font = $fChica
+$infoPC.Controls.Add($btnActualizar)
+$estadoBar.Controls.Add($infoPC)
+
+
+# ==========================================================
+#   Ayudantes para armar secciones
+# ==========================================================
+function Nueva-Seccion([string]$nombre, [string]$titulo, [string]$desc) {
+    $p = New-Object System.Windows.Forms.Panel
+    $p.Dock = 'Fill'
+    $p.BackColor = $cFondo
+    $p.Visible = $false
+    Doble-Buffer $p
+    # Fondo con degradé azul noche
+    $p.Add_Paint({
+        param($s, $e)
+        $r = New-Object System.Drawing.RectangleF(0, 0, 10, [Math]::Max(1, $s.Height))
+        $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, (Aclarar $cFondo 5), (Aclarar $cFondo -4), [single]90)
+        $e.Graphics.FillRectangle($grad, 0, 0, $s.Width, $s.Height); $grad.Dispose()
+    })
+    $p.Add_Resize({ $this.Invalidate() })
+    $opciones.Controls.Add($p)
+    $p.Controls.Add((Reg (New-Texto $titulo 0 0 400 40 $fTitulo $cTexto) 'full'))
+    $p.Controls.Add((Reg (New-Texto $desc 0 40 400 24 $fDesc $cTexto2) 'full'))
+    $secciones[$nombre] = $p
+    return $p
+}
+
+function Agregar-Subtitulo($panel, [int]$y, [string]$texto) {
+    $panel.Controls.Add((Reg (New-Texto $texto 0 $y 400 26 $fSub $cAcentoSuave) 'full'))
+}
+
+function Agregar-Nota($panel, [int]$y, [string]$texto, [int]$alto = 40) {
+    $panel.Controls.Add((Reg (New-Texto $texto 0 $y 400 $alto $fDesc $cTexto2) 'full'))
+}
+
+# Fila: botón a la izquierda y explicación a la derecha
+function Agregar-Fila($panel, [int]$y, [string]$texto, [string]$desc, [scriptblock]$tarea = $null) {
+    $card = New-Tarjeta $panel $y 52
+    $b = New-Boton $texto 210 40
+    $b.Location = New-Object System.Drawing.Point(6, 6)
+    if ($tarea) {
+        $b.Tag = $tarea
+        $b.Add_Click({ $null = Iniciar-Tarea $this.Tag })
+    }
+    $card.Controls.Add($b)
+    $l = New-Texto $desc 230 0 300 52 $fDesc $cTexto2
+    $l.TextAlign = 'MiddleLeft'
+    $card.Controls.Add((Reg $l 'full' 0 -1 12))
+    return $b
+}
+
+# Fila con interruptor: muestra si está activado y se prende o apaga con un clic
+$script:Inter = @{}
+$InfoOpciones = @{
+    liviano = @{ P = 'Es un atajo: prende juntas 4 opciones de esta pestaña (Máximo rendimiento, Efectos visuales al mínimo, Sin transparencias y Apps en segundo plano apagadas).'; G = 'La PC más ágil con un solo clic. Sirve mucho en PCs con pocos recursos.'; R = 'Lo mismo que cada una de esas 4 opciones: Windows se ve más simple y gasta un poco más de luz. Al apagarlo vuelve todo como estaba.' }
+    energia = @{ P = 'Windows viene en "Equilibrado": baja la velocidad del procesador cuando no hace falta, para ahorrar luz y que la PC caliente menos (en notebooks, para que dure la batería).'; G = 'El procesador queda siempre listo a toda velocidad: responde más rápido y hay menos tirones al arrancar algo pesado.'; R = 'Gasta más luz, la PC calienta un poco más y los ventiladores pueden sonar más. En notebook la batería dura menos.' }
+    visual = @{ P = 'Las animaciones, sombras y efectos están para que Windows se vea lindo y moderno.'; G = 'Menos trabajo para la placa de video y el procesador: las ventanas se abren al instante, sobre todo en PCs viejas.'; R = 'Windows se ve más simple, sin sombras ni animaciones suaves, y las letras pueden verse un poco menos suaves. No se rompe nada.' }
+    transp = @{ P = 'El efecto de vidrio de la barra de tareas y los menús es solo estético.'; G = 'Un poco menos de trabajo para la placa de video.'; R = 'La barra de tareas y los menús se ven de un color liso. Nada más.' }
+    fondoapps = @{ P = 'Las apps de la tienda de Windows (Correo, Clima, Fotos, etc.) siguen activas por atrás para actualizarse y mandarte avisos.'; G = 'Menos memoria, procesador e internet usados por atrás.'; R = 'Esas apps pueden dejar de avisarte al instante (por ejemplo, mails nuevos en la app Correo). Los programas comunes como Chrome, Discord o Steam no se ven afectados.' }
+    inicio = @{ P = '"Inicio rápido" guarda parte de Windows al apagar para prender más rápido. Algunas PCs lo traen apagado.'; G = 'La PC prende más rápido.'; R = 'Al apagar no se limpia del todo la memoria (reiniciar sí la limpia). En casos raros da problemas si tenés dos sistemas instalados o con algún driver. Si notás algo raro, usá "Reiniciar".' }
+    respuesta = @{ P = 'Windows reparte el procesador de forma pareja entre todo lo que está abierto.'; G = 'El programa o juego que tenés adelante recibe más tiempo del procesador: se siente más ágil.'; R = 'Lo que corre por atrás (descargas, conversiones de video) puede ir un poco más lento.' }
+    nucleos = @{ P = 'Windows "duerme" los núcleos del procesador que no se están usando, para ahorrar energía y calor.'; G = 'Todos los núcleos están listos al instante: menos demora cuando de golpe hace falta potencia (juegos, abrir programas).'; R = 'Más consumo de luz y algo más de temperatura. En notebook la batería dura menos.' }
+    throttling = @{ P = 'Windows le baja la potencia a los programas que están en segundo plano para ahorrar energía. Está pensado para notebooks.'; G = 'Lo que corre por atrás (Discord, música, grabación, descargas) no se frena.'; R = 'Más consumo de energía, sobre todo en notebook.' }
+    menus = @{ P = 'Windows espera un instante antes de abrir los menús, para que no se abran por accidente al pasar el mouse.'; G = 'Todo se siente más rápido al usar menús.'; R = 'Algún menú puede abrirse sin querer al pasar el mouse por encima.' }
+    arranqueapps = @{ P = 'Windows demora a propósito los programas de inicio unos segundos, para que el escritorio aparezca primero.'; G = 'Los programas que arrancan con Windows se abren apenas entrás.'; R = 'Si tenés muchos programas de inicio, los primeros segundos pueden sentirse cargados.' }
+    cierre = @{ P = 'Al apagar, Windows espera unos segundos a que cada programa se cierre bien, para que no pierdas cosas sin guardar.'; G = 'La PC se apaga y reinicia más rápido, y los programas trabados se cierran antes.'; R = 'Si dejaste algo sin guardar, Windows espera menos antes de cerrarlo. Guardá antes de apagar.' }
+    gamemode = @{ P = 'Viene prendido en la mayoría de las PCs. Si está apagado, Windows trata al juego igual que a cualquier programa.'; G = 'El juego tiene prioridad y Windows no instala actualizaciones mientras jugás.'; R = 'En casos raros algún juego o programa de grabación anda peor. Si lo notás, apagalo.' }
+    dvr = @{ P = 'Windows graba por atrás los últimos minutos del juego para que puedas guardar un clip cuando quieras (Xbox Game Bar).'; G = 'Más FPS y menos uso de la placa de video y del disco.'; R = 'No vas a poder guardar clips de "lo que acaba de pasar" con Windows. Las capturas manuales y programas como OBS o NVIDIA siguen andando.' }
+    mouse = @{ P = 'La "precisión del puntero" hace que el mouse llegue más lejos si lo movés rápido. Ayuda en escritorios grandes o con mouses chicos.'; G = 'Cada movimiento lleva el puntero siempre a la misma distancia: apuntás mejor en los juegos.'; R = 'Al principio el mouse se siente distinto. Quizás tengas que ajustar la sensibilidad.' }
+    hags = @{ P = 'Viene apagado para no tener problemas con placas de video y drivers viejos.'; G = 'La placa de video organiza su propio trabajo: menos demora y a veces más FPS en placas modernas (NVIDIA serie 10 o más nueva, AMD serie 5000 o más nueva).'; R = 'En placas viejas o con drivers raros puede dar tirones o pantallas negras. Se apaga igual que se prende. Necesita reiniciar.' }
+    ventana = @{ P = 'Viene apagado para no cambiar cómo funcionan los juegos viejos.'; G = 'Los juegos en ventana o "sin bordes" usan un modo más moderno: menos demora y más FPS.'; R = 'Algún juego viejo puede verse raro o parpadear. Al apagarlo vuelve como estaba.' }
+    pantallacompleta = @{ P = 'Windows mezcla el juego con el escritorio para que puedas cambiar de ventana rápido.'; G = 'El juego toma el control total de la pantalla: menos retraso de imagen.'; R = 'Cambiar de ventana con Alt+Tab puede tardar más o la pantalla puede parpadear un instante.' }
+    vbs = @{ P = 'El "aislamiento del núcleo" es una protección de Windows que encierra las partes más sensibles del sistema para que un virus no pueda meterse ahí.'; G = 'Puede dar entre un 5% y un 15% más de FPS en muchos juegos.'; R = 'La PC queda menos protegida contra ataques avanzados. Algunos juegos con antitrampas (por ejemplo Valorant) o programas de trabajo pueden pedir que esté prendido. Necesita reiniciar.' }
+    mmcss = @{ P = 'Windows reserva parte del procesador para tareas de fondo y le da prioridad media a los juegos.'; G = 'El juego recibe más procesador y más prioridad en la placa de video: menos tirones.'; R = 'Lo que corre por atrás (música, transmisiones, descargas) puede ir más lento mientras jugás.' }
+    red = @{ P = 'Windows frena un poco internet cuando hay juegos o música, para que el sonido no se corte en PCs lentas.'; G = 'La conexión no se frena mientras jugás o ves videos.'; R = 'En PCs muy viejas, el sonido podría cortarse a veces cuando se usa mucho internet.' }
+    nagle = @{ P = 'Windows junta los datos chiquitos antes de mandarlos por internet, para ahorrar conexión. Sirve para descargas, no para juegos.'; G = 'Los datos del juego salen al instante: menos lag en juegos online.'; R = 'Se usa un poquito más de internet, casi no se nota. Necesita reiniciar.' }
+    timer = @{ P = 'Windows deja que cada programa cambie la precisión de su reloj interno por su cuenta, para ahorrar energía.'; G = 'Los tiempos del sistema son más exactos: los frames salen más parejos y hay menos tirones.'; R = 'Un poco más de consumo de energía. Necesita reiniciar.' }
+    usb = @{ P = 'Windows "duerme" los aparatos USB que no se usan por un rato, para ahorrar energía. Está pensado para notebooks.'; G = 'El mouse, el teclado y el joystick nunca se duermen: no hay retraso al volver a usarlos.'; R = 'Un poquito más de consumo. En notebook la batería dura algo menos. Necesita reiniciar.' }
+    redahorro = @{ P = 'Windows puede apagar la placa de red para ahorrar energía cuando la PC está quieta.'; G = 'La conexión siempre está despierta: ping más estable y sin cortes al volver a usar la PC.'; R = 'Un poco más de consumo. Necesita reiniciar.' }
+    entrega = @{ P = 'Windows comparte pedazos de sus actualizaciones con otras PCs (de tu casa o de internet) para que las bajen más rápido.'; G = 'Tu internet no se usa para subirles actualizaciones a otros: más velocidad libre y mejor ping.'; R = 'Si tenés varias PCs en tu casa, cada una baja sus actualizaciones por separado (usa un poco más de datos).' }
+    clip = @{ P = 'Viene apagado: Windows solo recuerda lo último que copiaste.'; G = 'Con Windows + V ves todo lo que copiaste y elegís qué pegar.'; R = 'Lo que copiás, incluidas contraseñas, queda en la lista hasta que reinicies o lo borres.' }
+    toast = @{ P = 'Windows muestra avisos de mails, actualizaciones y apps para que no te pierdas nada.'; G = 'Nada te interrumpe mientras trabajás o jugás.'; R = 'Podés perderte avisos importantes en el momento. Igual quedan guardados en el centro de notificaciones.' }
+    telemetria = @{ P = 'Windows le manda a Microsoft datos de cómo usás la PC y de los errores, para mejorar el sistema.'; G = 'Más privacidad y un poco menos de trabajo e internet por atrás.'; R = 'Microsoft recibe menos información para arreglar errores y se pierden algunas recomendaciones personalizadas.' }
+    anuncios = @{ P = 'Windows te asigna un código de publicidad para que las apps te muestren anuncios según lo que hacés.'; G = 'Más privacidad: los anuncios dejan de ser personalizados.'; R = 'Ninguno. Vas a seguir viendo anuncios, pero genéricos.' }
+    sugerencias = @{ P = 'Windows muestra recomendaciones, consejos y apps sugeridas, y a veces instala algunas solas (juegos o apps promocionadas).'; G = 'Menú Inicio más limpio y sin apps que aparecen solas.'; R = 'Te perdés los consejos de Windows. Nada importante.' }
+    actividad = @{ P = 'Windows guarda lo que hacés (archivos, páginas) para mostrarte un historial y que sigas en otro dispositivo.'; G = 'Más privacidad y menos trabajo por atrás.'; R = 'No vas a ver tu historial de actividad en Windows.' }
+    busquedaweb = @{ P = 'El buscador del menú Inicio también busca en internet (Bing) lo que escribís.'; G = 'Las búsquedas son más rápidas, solo en tu PC, y lo que escribís no sale a internet.'; R = 'Ya no aparecen resultados de internet en el menú Inicio.' }
+    edge = @{ P = 'Edge se carga solo al prender la PC y se queda abierto por atrás aunque lo cierres, para abrir más rápido y seguir mandando avisos.'; G = 'Libera memoria y hace que la PC termine de prender antes, sobre todo si no usás Edge.'; R = 'Edge tarda un segundo más en abrir la primera vez. Si usás avisos de páginas en Edge, solo te llegan con Edge abierto.' }
+    widgets = @{ P = 'Windows trae widgets (noticias, clima, bolsa) y Copilot (su asistente con inteligencia artificial) para tener todo a mano. Se cargan por atrás y usan internet.'; G = 'Se apagan por completo (no solo los íconos): menos memoria y procesador usados por atrás, y la barra de tareas más limpia.'; R = 'No vas a tener el panel de noticias y clima ni Copilot. Se vuelven a activar apagando esta opción. Se nota del todo al reiniciar.' }
+    autolimpieza = @{ P = 'Viene apagada: los archivos temporales se juntan hasta que los borrás vos.'; G = 'Todos los domingos se borran solos y el disco no se llena de basura.'; R = 'Ninguno: son archivos que Windows vuelve a crear si los necesita. Algún programa puede tardar un poco más la primera vez después.' }
+}
+
+# ==========================================================
+#   Botón ⓘ: explicación completa de cada opción
+# ==========================================================
+$script:InfoCtrls = New-Object System.Collections.ArrayList
+$capaInfo = New-Object System.Windows.Forms.Panel
+$capaInfo.BackColor = $cLogFondo
+$capaInfo.Visible = $false
+$cardInfo = New-Object System.Windows.Forms.Panel
+$cardInfo.BackColor = $cPanel
+Doble-Buffer $cardInfo
+$cardInfo.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
+$capaInfo.Controls.Add($cardInfo)
+$btnInfoOk = New-Boton 'Entendido' 160 40 $true
+$cardInfo.Controls.Add($btnInfoOk)
+$btnInfoOk.Add_Click({ $capaInfo.Visible = $false })
+$capaInfo.Add_Click({ $capaInfo.Visible = $false })
+$form.Controls.Add($capaInfo)
+$form.Add_KeyDown({ param($s, $e) if ($capaInfo.Visible -and $e.KeyCode -eq 'Escape') { $capaInfo.Visible = $false } })
+function Mostrar-Info([string]$clave) {
+    if (-not $InfoOpciones.ContainsKey($clave)) { return }
+    $i = $InfoOpciones[$clave]
+    foreach ($c in @($script:InfoCtrls)) { $cardInfo.Controls.Remove($c); $c.Dispose() }
+    $script:InfoCtrls.Clear()
+    $w = 580; $x = 28; $tw = $w - 2 * $x; $y = 22
+    $titulo = [string]$script:Inter[$clave].Titulo
+    $fl = [System.Windows.Forms.TextFormatFlags]'WordBreak'
+    $h = [System.Windows.Forms.TextRenderer]::MeasureText($titulo, $fSub, (New-Object System.Drawing.Size($tw, 2000)), $fl).Height + 4
+    $l = New-Texto $titulo $x $y $tw $h $fSub $cTexto; $cardInfo.Controls.Add($l); [void]$script:InfoCtrls.Add($l); $y += $h + 12
+    foreach ($par in @(@('Para qué sirve y por qué viene así', $i.P), @('Qué ganás al prenderlo', $i.G), @('Qué puede pasar', $i.R))) {
+        $l = New-Texto $par[0] $x $y $tw 22 $fNegrita $cAcentoSuave; $cardInfo.Controls.Add($l); [void]$script:InfoCtrls.Add($l); $y += 24
+        $h = [System.Windows.Forms.TextRenderer]::MeasureText([string]$par[1], $fDesc, (New-Object System.Drawing.Size($tw, 2000)), $fl).Height + 4
+        $l = New-Texto ([string]$par[1]) $x $y $tw $h $fDesc $cTexto; $cardInfo.Controls.Add($l); [void]$script:InfoCtrls.Add($l); $y += $h + 14
+    }
+    $btnInfoOk.Location = New-Object System.Drawing.Point(($w - $x - 160), ($y + 4))
+    $cardInfo.Size = New-Object System.Drawing.Size($w, ($y + 66))
+    $capaInfo.Location = New-Object System.Drawing.Point(0, 0)
+    $capaInfo.Size = $form.ClientSize
+    $cardInfo.Left = [int](($capaInfo.Width - $cardInfo.Width) / 2)
+    $cardInfo.Top = [int](($capaInfo.Height - $cardInfo.Height) / 2)
+    $capaInfo.Visible = $true
+    $capaInfo.BringToFront()
+}
+function Nuevo-BotonInfo($card, [string]$clave) {
+    $b = New-Object System.Windows.Forms.Panel
+    $b.Size = New-Object System.Drawing.Size(30, 30)
+    $b.Top = 14
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $b.Tag = @{ K = $clave; H = $false }
+    Doble-Buffer $b
+    $b.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+        $g.Clear($s.Parent.BackColor)
+        if ($s.Tag.H) { $g.FillEllipse((Pincel $cHover), 1, 1, ($s.Width - 3), ($s.Height - 3)) }
+        $lp = New-Object System.Drawing.Pen($cAcentoSuave, 1.6); $g.DrawEllipse($lp, 2, 2, ($s.Width - 5), ($s.Height - 5)); $lp.Dispose()
+        [System.Windows.Forms.TextRenderer]::DrawText($g, 'i', $fNegrita, (New-Object System.Drawing.Rectangle(0, 0, $s.Width, ($s.Height - 1))), $cAcentoSuave, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix')
+    })
+    $b.Add_MouseEnter({ $this.Tag.H = $true; $this.Invalidate() })
+    $b.Add_MouseLeave({ $this.Tag.H = $false; $this.Invalidate() })
+    $b.Add_Click({ Mostrar-Info $this.Tag.K })
+    $card.Controls.Add((Reg $b 'der' 0 -1 196))
+}
+
+function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [string]$desc, [scriptblock]$alActivar, [scriptblock]$alDesactivar) {
+    $card = New-Tarjeta $panel $y 58
+    $card.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $margen = 190; if ($InfoOpciones.ContainsKey($clave)) { $margen = 244 }
+    $t = New-Texto $titulo 16 8 300 22 $fNegrita $cTexto
+    $card.Controls.Add((Reg $t 'full' 0 -1 $margen))
+    $d = New-Texto $desc 16 30 300 22 $fChica $cTexto2
+    $d.AutoEllipsis = $true
+    $card.Controls.Add((Reg $d 'full' 0 -1 $margen))
+    if ($InfoOpciones.ContainsKey($clave)) { Nuevo-BotonInfo $card $clave }
+    $est = New-Texto 'Revisando...' 0 0 110 58 $fNegrita $cTexto2
+    $est.TextAlign = 'MiddleRight'
+    $card.Controls.Add((Reg $est 'der' 0 -1 76))
+    $sw = New-Object System.Windows.Forms.Panel
+    $sw.Size = New-Object System.Drawing.Size(54, 30)
+    $sw.Top = 14
+    $sw.BackColor = $cPanel
+    $sw.Cursor = [System.Windows.Forms.Cursors]::Hand
+    Doble-Buffer $sw
+    $sw.Tag = $clave
+    $sw.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+        $g.Clear($s.Parent.BackColor)
+        $on = $script:Inter[$s.Tag].On
+        $col = $cBorde
+        if ($on -eq $true) { $col = $cAcento }
+        $ruta = Ruta-Redonda 1 1 ($s.Width - 3) ($s.Height - 3) 13
+        Pintar-Metal $g $ruta 1 ($s.Height - 3) $col 18
+        $ruta.Dispose()
+        $kx = 4
+        if ($on -eq $true) { $kx = $s.Width - 27 }
+        $perilla = Ruta-Redonda $kx 4 21 21 10.5
+        Pintar-Metal $g $perilla 4 21 (Color '#e9ecf2') 10
+        $perilla.Dispose()
+    })
+    $card.Controls.Add((Reg $sw 'der' 0 -1 14))
+    $script:Inter[$clave] = @{ Sw = $sw; Est = $est; On = $null; Si = $alActivar; No = $alDesactivar; Titulo = $titulo }
+    foreach ($ctl in @($card, $t, $d, $est, $sw)) {
+        $ctl.Tag = $clave
+        $ctl.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $ctl.Add_Click({
+            $it = $script:Inter[$this.Tag]
+            if ($it.On -eq $true) { & $it.No $this.Tag } else { & $it.Si $this.Tag }
+        })
+    }
+}
+function Poner-Interruptor([string]$clave, $on) {
+    if (-not $script:Inter.ContainsKey($clave)) { return }
+    $it = $script:Inter[$clave]
+    $it.On = $on
+    if ($on -eq $true) { $it.Est.Text = 'Activado'; $it.Est.ForeColor = $cVerde }
+    elseif ($on -eq $false) { $it.Est.Text = 'Desactivado'; $it.Est.ForeColor = $cTexto2 }
+    else { $it.Est.Text = 'Revisando...'; $it.Est.ForeColor = $cTexto2 }
+    $it.Sw.Invalidate()
+}
+
+# Zona para soltar archivos (con borde punteado)
+function New-ZonaSoltar([string]$texto) {
+    $z = New-Object System.Windows.Forms.Panel
+    $z.BackColor = $cPanel
+    $z.AllowDrop = $true
+    $z.Cursor = [System.Windows.Forms.Cursors]::Hand
+    Doble-Buffer $z
+    $z.Tag = @{ Texto = $texto; Encima = $false }
+    $z.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics
+        $g.SmoothingMode = 'AntiAlias'
+        $col = $cBorde
+        if ($s.Tag.Encima) { $col = $cAcento; $g.FillRectangle((Pincel ([System.Drawing.Color]::FromArgb(30, $cAcento))), 0, 0, $s.Width, $s.Height) }
+        $lapiz = New-Object System.Drawing.Pen($col, 2)
+        $lapiz.DashStyle = 'Dash'
+        $ruta = Ruta-Redonda 2 2 ($s.Width - 5) ($s.Height - 5) 12
+        $g.DrawPath($lapiz, $ruta)
+        $ruta.Dispose(); $lapiz.Dispose()
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Tag.Texto, $fNormal, (New-Object System.Drawing.Rectangle(20, 0, ($s.Width - 40), $s.Height)), $cTexto, $FlagsCentro)
+    })
+    $z.Add_Resize({ $this.Invalidate() })
+    $z.Add_MouseEnter({ $this.Tag.Encima = $true; $this.Invalidate() })
+    $z.Add_MouseLeave({ $this.Tag.Encima = $false; $this.Invalidate() })
+    $z.Add_DragEnter({
+        param($s, $e)
+        if ($e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { $e.Effect = 'Copy'; $s.Tag.Encima = $true; $s.Invalidate() }
+    })
+    $z.Add_DragLeave({ $this.Tag.Encima = $false; $this.Invalidate() })
+    return $z
+}
+
+# Pestaña de apps: explicación, botones, filtros, lista y dos botones abajo
+function Armar-PestanaApps($sub, [string]$desc, $filtros, [string]$txtSi, [string]$txtNo, [string]$vacio, [int]$y0 = 0) {
+    $r = @{}
+    Agregar-Nota $sub $y0 $desc 42
+    $r.Actualizar = New-Boton 'Actualizar lista' 150 36
+    $r.Actualizar.Location = New-Object System.Drawing.Point(0, ($y0 + 48))
+    $sub.Controls.Add($r.Actualizar)
+    $r.Todas = New-Boton 'Marcar todas' 150 36
+    $r.Todas.Location = New-Object System.Drawing.Point(158, ($y0 + 48))
+    $sub.Controls.Add($r.Todas)
+    $r.Lista = New-ListaLinda $true 40 $fNormal $vacio
+    $r.Lista.Location = New-Object System.Drawing.Point(0, ($y0 + 136))
+    $r.Lista.Tag.BtnTodas = $r.Todas
+    $sub.Controls.Add((Reg $r.Lista 'full' 0 56))
+    $r.Todas.Tag = $r.Lista
+    $r.Todas.Add_Click({ Lista-MarcarTodas $this.Tag })
+    $sub.Controls.Add((New-Texto 'Mostrar:' 0 ($y0 + 98) 64 30 $fDesc $cTexto2))
+    $r.Filtro = New-Segmentos $sub 66 ($y0 + 94) $filtros { param($v, $l) Lista-Filtrar $l $v } 34 $r.Lista
+    Segmentos-Marcar $r.Filtro ''
+    $r.Si = New-Boton $txtSi 200 44
+    $sub.Controls.Add((Reg $r.Si 'h0' 46))
+    $r.No = New-Boton $txtNo 200 44
+    $sub.Controls.Add((Reg $r.No 'h1' 46))
+    return $r
+}
+
+
+# Interruptor que prende o apaga un ajuste de Windows
+$SiAjuste = { param($k) $null = Iniciar-Tarea $tToggle @{ K = $k; On = $true } }
+$NoAjuste = { param($k) $null = Iniciar-Tarea $tToggle @{ K = $k; On = $false } }
+function Inter-Ajuste($sub, [int]$y, [string]$k, [string]$titulo, [string]$desc) { Agregar-Interruptor $sub $y $k $titulo $desc $SiAjuste $NoAjuste }
+
+# ==========================================================
+#   SECCIÓN: Inicio
+# ==========================================================
+$sInicio = Nueva-Seccion 'Resumen' 'Resumen' 'Optimizá la PC con un solo botón y mirá todo lo que cambiaste.'
+$pestInicio = New-Pestanas $sInicio 70 @('Optimizar', 'Puntaje', 'Cambios activos', 'Historial')
+$sub = $pestInicio.Paneles['Optimizar']
+$btnCompleta = New-Boton 'OPTIMIZAR TODO' 400 58 $true
+$btnCompleta.Font = $fSub
+$btnCompleta.Location = New-Object System.Drawing.Point(0, 0)
+$sub.Controls.Add((Reg $btnCompleta 'full'))
+Agregar-Nota $sub 64 'Crea un punto de restauración, borra temporales, pone máximo rendimiento y modo juego, mejora la conexión y optimiza el disco (a los SSD nunca los desfragmenta). Tarda unos minutos.'
+$btnReiniciarPC = New-Boton 'Reiniciar la PC' 200 44
+$btnReiniciarPC.Location = New-Object System.Drawing.Point(0, 112)
+$sub.Controls.Add((Reg $btnReiniciarPC 'h0'))
+$btnVolver = New-Boton 'Volver todo como estaba' 200 44
+$btnVolver.Location = New-Object System.Drawing.Point(0, 112)
+$sub.Controls.Add((Reg $btnVolver 'h1'))
+$ayuda = New-Tarjeta $sub 176 160
+$ayuda.Controls.Add((New-Texto '¿Primera vez? Así se usa:' 18 12 360 24 $fSub $cAcentoSuave))
+$pasos = New-Texto ("1.  Tocá OPTIMIZAR TODO y esperá a que llegue al 100%.`n2.  Mirá ""Cambios activos"": ahí ves todo lo que se activó y lo podés deshacer.`n3.  Reiniciá la PC para que todo se note.`n4.  Recorrè el menú de arriba a la izquierda: cada opción dice qué hace.") 18 40 360 112 $fNormal $cTexto
+$ayuda.Controls.Add((Reg $pasos 'full' 0 -1 12))
+
+$sub = $pestInicio.Paneles['Cambios activos']
+Agregar-Nota $sub 0 'Todo lo que cambiaste con el programa y sigue activo. Marcá lo que quieras deshacer, o apagalo en su sección.' 42
+$listaCambios = New-ListaLinda $true 44 $fNormal 'No hay cambios activos: la PC está como estaba.'
+$listaCambios.Location = New-Object System.Drawing.Point(0, 48)
+$sub.Controls.Add((Reg $listaCambios 'full' 0 56))
+$btnDeshacer = New-Boton 'Deshacer las marcadas' 200 44 $true
+$sub.Controls.Add((Reg $btnDeshacer 'h0' 46))
+$btnVolver2 = New-Boton 'Volver todo como estaba' 200 44
+$sub.Controls.Add((Reg $btnVolver2 'h1' 46))
+
+$sub = $pestInicio.Paneles['Historial']
+$lblTotales = New-Texto 'Todavía no hay nada guardado.' 0 0 400 52 $fSub $cTexto
+$sub.Controls.Add((Reg $lblTotales 'full'))
+$listaHist = New-ListaLinda $false 40 $fNormal 'Cada vez que optimices o limpies, va a quedar anotado acá cuánto espacio liberaste.'
+$listaHist.Location = New-Object System.Drawing.Point(0, 58)
+$sub.Controls.Add((Reg $listaHist 'full' 0 0))
+
+# ==========================================================
+#   SECCIÓN: Velocidad
+# ==========================================================
+$sVel = Nueva-Seccion 'Rendimiento' 'Rendimiento' 'Que la PC abra, responda y funcione más rápido.'
+$pestVel = New-Pestanas $sVel 70 @('Ajustes', 'Abierto ahora', 'Arranque', 'Servicios', 'Ajuste fino')
+$sub = $pestVel.Paneles['Ajustes']
+Agregar-Interruptor $sub 0 'liviano' 'Modo liviano (todo junto)' 'Prende de una vez las 4 opciones de abajo. Apagarlo las apaga todas.' { param($k) $null = Iniciar-Tarea $tLiviano 'on' } { param($k) $null = Iniciar-Tarea $tLiviano 'off' }
+Inter-Ajuste $sub 66 'energia' 'Máximo rendimiento' 'La PC usa toda su potencia todo el tiempo. Gasta un poco más.'
+Inter-Ajuste $sub 132 'visual' 'Efectos visuales al mínimo' 'Saca sombras y animaciones de Windows. Se nota al reiniciar.'
+Inter-Ajuste $sub 198 'transp' 'Sin transparencias' 'Menús sin efecto transparente: menos trabajo para la placa de video.'
+Inter-Ajuste $sub 264 'fondoapps' 'Apps en segundo plano apagadas' 'Las apps de la tienda de Windows no trabajan cuando no las usás.'
+Inter-Ajuste $sub 330 'inicio' 'Inicio rápido' 'La PC prende más rápido cuando la apagás y la volvés a prender.'
+Inter-Ajuste $sub 462 'widgets' 'Sin widgets ni Copilot' 'Apaga del todo las noticias, el clima y Copilot de la barra de tareas.'
+Inter-Ajuste $sub 396 'edge' 'Edge sin quedarse abierto por atrás' 'Edge deja de cargarse solo al prender la PC: libera memoria aunque no lo uses.'
+
+$aProc = Armar-PestanaApps $pestVel.Paneles['Abierto ahora'] 'Lo que más memoria usa aparece arriba. Marcá lo que no estés usando y cerralo. Lo de "Sistema" es Windows funcionando y no se puede cerrar.' @(@{ Texto = 'Todo'; Valor = '' }, @{ Texto = 'Programas'; Valor = 'app' }, @{ Texto = 'Sistema'; Valor = 'sis' }) 'Cerrar marcados' 'Liberar memoria (sin cerrar nada)' 'Tocá "Actualizar lista" para ver qué está abierto.'
+$lblMemUso = New-Texto '' 316 48 300 36 $fNegrita $cTexto
+$lblMemUso.TextAlign = 'MiddleLeft'
+$pestVel.Paneles['Abierto ahora'].Controls.Add((Reg $lblMemUso 'full'))
+$aArr = Armar-PestanaApps $pestVel.Paneles['Arranque'] 'Programas que se abren solos al prender la PC. Sacar los que no usás hace que prenda más rápido. No saques el antivirus, el audio ni la placa de video.' @(@{ Texto = 'Todos'; Valor = '' }, @{ Texto = 'Activos'; Valor = 'on' }, @{ Texto = 'Sacados'; Valor = 'off' }) 'Sacar del arranque' 'Volver a activar' 'Tocá "Actualizar lista" para ver qué arranca con Windows.'
+
+$sub = $pestVel.Paneles['Ajuste fino']
+Inter-Ajuste $sub 0 'respuesta' 'Prioridad al programa que estás usando' 'El procesador atiende primero la ventana que tenés adelante.'
+Inter-Ajuste $sub 66 'nucleos' 'Todos los núcleos siempre activos' 'El procesador no "duerme" núcleos: responde al instante. Gasta un poco más.'
+Inter-Ajuste $sub 132 'throttling' 'Sin frenos de energía' 'Windows deja de bajarle la potencia a los programas que están atrás.'
+Inter-Ajuste $sub 198 'menus' 'Menús instantáneos' 'Los menús y las listas se abren sin la pequeña espera de siempre.'
+Inter-Ajuste $sub 264 'arranqueapps' 'Programas de inicio sin espera' 'Al prender la PC, los programas arrancan sin la demora que pone Windows.'
+Inter-Ajuste $sub 330 'cierre' 'Apagado y cierre más rápidos' 'La PC se apaga más rápido y espera menos a los programas trabados.'
+$aServ = Armar-PestanaApps $pestVel.Paneles['Servicios'] 'Partes de Windows que casi nadie usa y trabajan siempre por atrás. Apagarlas libera memoria. Leé el aviso de cada una antes de apagarla.' @(@{ Texto = 'Todos'; Valor = '' }, @{ Texto = 'Encendidos'; Valor = 'on' }, @{ Texto = 'Apagados'; Valor = 'off' }) 'Apagar marcados' 'Volver a encender marcados' 'Tocá "Actualizar lista".'
+$sub = $pestInicio.Paneles['Puntaje']
+$btnPruebaPC = New-Boton 'Medir el rendimiento de la PC' 400 52 $true
+$btnPruebaPC.Font = $fSub
+$sub.Controls.Add((Reg $btnPruebaPC 'full'))
+$cardPun = New-Tarjeta $sub 64 124
+$cardPun.Controls.Add((New-Texto 'Puntaje' 20 12 140 20 $fDesc $cTexto2))
+$lblPuntaje = New-Texto '-' 20 32 160 60 (New-Object System.Drawing.Font('Segoe UI Semibold', 36)) $cTexto
+$cardPun.Controls.Add($lblPuntaje)
+$cardPun.Controls.Add((New-Texto 'de 100' 22 94 140 20 $fChica $cTexto2))
+$lblPunDet = New-Texto '' 190 20 300 90 $fNormal $cTexto
+$cardPun.Controls.Add((Reg $lblPunDet 'full' 0 -1 12))
+Agregar-Nota $sub 196 'Medí antes y después de optimizar para comparar. Cada prueba queda guardada acá abajo.' 22
+$listaPruebas = New-ListaLinda $false 38 $fNormal 'Todavía no hiciste ninguna prueba.'
+$listaPruebas.Location = New-Object System.Drawing.Point(0, 224)
+$sub.Controls.Add((Reg $listaPruebas 'full' 0 0))
+
+# ==========================================================
+#   SECCIÓN: Limpieza
+# ==========================================================
+$sLim = Nueva-Seccion 'Limpieza' 'Limpieza' 'Liberá espacio sin perder nada tuyo.'
+$pestLim = New-Pestanas $sLim 70 @('Limpiar', 'Grandes y viejos', 'Duplicados', 'Qué ocupa', 'Restos')
+Agregar-Interruptor $pestLim.Paneles['Limpiar'] 0 'autolimpieza' 'Limpieza automática semanal' 'Los domingos se borran solos los temporales, aunque el programa esté cerrado.' { param($k) $null = Iniciar-Tarea $tAutoLimpieza 'on' } { param($k) $null = Iniciar-Tarea $tAutoLimpieza 'off' }
+$aLim = Armar-PestanaApps $pestLim.Paneles['Limpiar'] 'Marcá qué borrar. Ninguna de estas cosas son archivos tuyos: son restos que Windows y los programas vuelven a crear si los necesitan.' @(@{ Texto = 'Todo'; Valor = '' }, @{ Texto = 'Recomendado'; Valor = 'rec' }) 'Limpiar lo marcado' 'Analizar de nuevo' 'Tocá "Actualizar lista" para ver cuánto se puede liberar (tarda unos minutos, no borra nada).' 66
+Estilo-Boton $aLim.Si $true
+$aGrandes = Armar-PestanaApps $pestLim.Paneles['Grandes y viejos'] 'Archivos de más de 300 MB y descargas de hace más de 3 meses. Se mandan a la papelera: si te arrepentís, los recuperás de ahí.' @(@{ Texto = 'Todos'; Valor = '' }, @{ Texto = 'Grandes'; Valor = 'grande' }, @{ Texto = 'Descargas viejas'; Valor = 'vieja' }) 'Mandar a la papelera' 'Abrir la carpeta del marcado' 'Tocá "Actualizar lista" para buscar.'
+
+$aDup = Armar-PestanaApps $pestLim.Paneles['Duplicados'] 'Archivos repetidos en tus carpetas. El más viejo de cada grupo queda como "Original" y las copias ya vienen marcadas. Van a la papelera.' @(@{ Texto = 'Todos'; Valor = '' }, @{ Texto = 'Solo copias'; Valor = 'copia' }) 'Mandar a la papelera' 'Abrir la carpeta del marcado' 'Tocá "Actualizar lista" para buscar (puede tardar).'
+$sub = $pestLim.Paneles['Qué ocupa']
+$btnSubir = New-Boton 'Subir' 90 34
+$sub.Controls.Add($btnSubir)
+$lblRuta = New-Texto 'C:\' 100 0 300 34 $fNegrita $cTexto
+$lblRuta.TextAlign = 'MiddleLeft'; $lblRuta.AutoEllipsis = $true
+$sub.Controls.Add((Reg $lblRuta 'full' 0 -1 130))
+$btnMedir = New-Boton 'Medir' 120 34 $true
+$sub.Controls.Add((Reg $btnMedir 'der'))
+$listaOcupa = New-ListaLinda $false 40 $fNormal 'Tocá "Medir" para ver qué ocupa más lugar en el disco.'
+$listaOcupa.Location = New-Object System.Drawing.Point(0, 44)
+$sub.Controls.Add((Reg $listaOcupa 'full' 0 30))
+$sub.Controls.Add((Reg (New-Texto 'Tocá una carpeta para ver qué hay adentro. Las más pesadas aparecen arriba.' 0 0 400 24 $fChica $cTexto2) 'full' 26))
+$aRestos = Armar-PestanaApps $pestLim.Paneles['Restos'] 'Carpetas de programas que parecen desinstalados y no se usan hace más de un año. Revisá cada una antes: van a la papelera por si te equivocás.' @(@{ Texto = 'Todos'; Valor = '' }) 'Mandar a la papelera' 'Abrir la carpeta del marcado' 'Tocá "Actualizar lista" para buscar.'
+
+# ==========================================================
+#   SECCIÓN: Gaming
+# ==========================================================
+$sGam = Nueva-Seccion 'Juegos' 'Juegos' 'Más FPS, menos cortes y menos lag.'
+$pestGam = New-Pestanas $sGam 70 @('Modo gaming', 'Gráficos', 'Ajuste fino', 'Mis juegos')
+$sub = $pestGam.Paneles['Modo gaming']
+$btnGamingSi = New-Boton 'Activar modo gaming' 200 50 $true
+$btnGamingSi.Location = New-Object System.Drawing.Point(0, 0)
+$sub.Controls.Add((Reg $btnGamingSi 'h0'))
+$btnGamingNo = New-Boton 'Desactivar modo gaming' 200 50
+$btnGamingNo.Location = New-Object System.Drawing.Point(0, 0)
+$sub.Controls.Add((Reg $btnGamingNo 'h1'))
+Agregar-Nota $sub 56 'Modo gaming = máximo rendimiento + modo juego + sin grabación de fondo + sin avisos de Windows, todo junto.' 22
+Inter-Ajuste $sub 90 'gamemode' 'Modo juego de Windows' 'Windows le da prioridad al juego que tengas abierto.'
+Inter-Ajuste $sub 156 'dvr' 'Grabación de fondo apagada' 'Windows deja de grabar los juegos por atrás: más FPS.'
+Inter-Ajuste $sub 222 'mouse' 'Mouse sin aceleración' 'El mouse responde igual siempre: mejor para apuntar.'
+$null = Agregar-Fila $sub 288 'Liberar memoria en espera' 'Vacía la memoria que Windows guarda "por las dudas". Ideal antes de jugar para evitar tirones.' $tMemEspera
+$sub = $pestGam.Paneles['Gráficos']
+Inter-Ajuste $sub 0 'hags' 'Programación de GPU por hardware' 'Menos demora en placas de video modernas. Necesita reiniciar.'
+Inter-Ajuste $sub 66 'ventana' 'Optimización para juegos en ventana' 'Los juegos en ventana o sin bordes andan más fluidos.'
+Inter-Ajuste $sub 132 'pantallacompleta' 'Pantalla completa real' 'Los juegos en pantalla completa toman el control total: menos demora.'
+Inter-Ajuste $sub 198 'vbs' 'Aislamiento del núcleo apagado' 'Puede dar bastantes más FPS. OJO: baja un poco la protección. Necesita reiniciar.'
+$btnDrivers = Agregar-Fila $sub 264 'Drivers de video' 'Revisa si los drivers de tu placa de video están viejos y te lleva a actualizarlos.'
+$sub = $pestGam.Paneles['Ajuste fino']
+Inter-Ajuste $sub 0 'mmcss' 'Prioridad máxima para juegos' 'Windows le da al juego más procesador y placa de video que a todo lo demás.'
+Inter-Ajuste $sub 66 'red' 'Red sin límites en juegos' 'Windows deja de frenar internet cuando hay juegos o videos abiertos.'
+Inter-Ajuste $sub 132 'nagle' 'Menos lag en juegos online' 'Manda los datos al instante. Se nota al reiniciar la PC.'
+Inter-Ajuste $sub 198 'timer' 'Temporizador de alta precisión' 'Respuestas más exactas del sistema: menos tirones. Necesita reiniciar.'
+Inter-Ajuste $sub 264 'usb' 'USB sin ahorro de energía' 'Windows no "duerme" el mouse, el teclado ni el joystick: menos retraso. Necesita reiniciar.'
+Inter-Ajuste $sub 330 'redahorro' 'Placa de red sin ahorro de energía' 'La conexión no se adormece para ahorrar energía: mejor ping. Necesita reiniciar.'
+Inter-Ajuste $sub 396 'entrega' 'Sin compartir actualizaciones' 'Windows deja de usar tu internet para mandarles actualizaciones a otras PCs.'
+Agregar-Nota $sub 466 'Antes del primer cambio de esta pestaña se crea un punto de restauración. Si algún juego anda raro, apagalo acá mismo.' 40
+$aJuegos = Armar-PestanaApps $pestGam.Paneles['Mis juegos'] 'Tus juegos se abren con la placa de video más potente y con prioridad alta en el procesador. "Buscar mis juegos" encuentra los de Steam, Epic y Riot.' @(@{ Texto = 'Todos'; Valor = '' }) 'Buscar mis juegos' 'Quitar los marcados' 'Tocá "Buscar mis juegos" o "Agregar a mano".'
+Estilo-Boton $aJuegos.Si $true
+$aJuegos.Actualizar.Text = 'Agregar a mano'
+
+# ==========================================================
+#   SECCIÓN: Internet
+# ==========================================================
+$sNet = Nueva-Seccion 'Internet' 'Internet' 'Medí tu conexión, cambiá el DNS y bloqueá páginas.'
+$pestNet = New-Pestanas $sNet 70 @('Prueba', 'DNS', 'Bloquear webs', 'Mi red', 'Reparar')
+$sub = $pestNet.Paneles['Prueba']
+$btnPrueba = New-Boton 'Probar mi conexión' 400 52 $true
+$btnPrueba.Font = $fSub
+$sub.Controls.Add((Reg $btnPrueba 'full'))
+$cardRes = New-Tarjeta $sub 66 124
+$cardRes.Controls.Add((New-Texto 'Descarga' 20 12 200 20 $fDesc $cTexto2))
+$lblMbps = New-Texto '-' 20 34 220 50 $fEnorme $cTexto
+$cardRes.Controls.Add($lblMbps)
+$cardRes.Controls.Add((New-Texto 'Mbps' 22 88 200 20 $fChica $cTexto2))
+$cardRes.Controls.Add((New-Texto 'Demora (ping)' 250 12 200 20 $fDesc $cTexto2))
+$lblPing = New-Texto '-' 250 34 220 50 $fEnorme $cTexto
+$cardRes.Controls.Add($lblPing)
+$cardRes.Controls.Add((New-Texto 'milisegundos (menos es mejor)' 252 88 220 20 $fChica $cTexto2))
+Agregar-Nota $sub 204 'Mide la velocidad de descarga y la demora con Google, Cloudflare y servidores de juegos de Brasil y EE.UU. El detalle aparece abajo a la derecha.' 44
+
+$sub = $pestNet.Paneles['DNS']
+Agregar-Nota $sub 0 'El DNS es como la "guía telefónica" de internet. Cambiarlo puede hacer que las páginas abran más rápido o bloquear publicidad. El violeta es el que usás ahora.' 42
+$DnsOpciones = @(
+    @{ N = 'Automático'; S = @(); D = 'El de tu compañía de internet. Es lo normal.' }
+    @{ N = 'Rápido (Cloudflare)'; S = @('1.1.1.1', '1.0.0.1'); D = 'Suele abrir las páginas más rápido y es más privado.' }
+    @{ N = 'Google'; S = @('8.8.8.8', '8.8.4.4'); D = 'Rápido y estable.' }
+    @{ N = 'Sin publicidad (AdGuard)'; S = @('94.140.14.14', '94.140.15.15'); D = 'Bloquea gran parte de la publicidad en todos los programas.' }
+    @{ N = 'Familiar (AdGuard)'; S = @('94.140.14.15', '94.140.15.16'); D = 'Bloquea publicidad y páginas para adultos.' }
+)
+$botonesDns = @{}
+$yd = 50
+foreach ($o in $DnsOpciones) {
+    $b = Agregar-Fila $sub $yd $o.N $o.D
+    $b.Tag = $o
+    $b.Add_Click({
+        $script:DnsElegido = $this.Tag
+        if ((Es-DnsFamiliar) -and ($this.Tag.S -join ',') -notlike '94.140.14.15*') { Pedir-Clave 'Cambiar el DNS "Familiar" deja ver páginas para adultos. Hace falta la contraseña.' { $null = Iniciar-Tarea $tDns @{ N = $script:DnsElegido.N; S = $script:DnsElegido.S } } }
+        else { $null = Iniciar-Tarea $tDns @{ N = $this.Tag.N; S = $this.Tag.S } }
+    })
+    $botonesDns[($o.S -join ',')] = $b
+    $yd += 56
+}
+
+$sub = $pestNet.Paneles['Bloquear webs']
+$lblClave = New-Texto 'Sin contraseña: cualquiera puede desbloquear.' 0 0 300 32 $fNegrita $cAmarillo
+$lblClave.TextAlign = 'MiddleLeft'
+$sub.Controls.Add((Reg $lblClave 'full' 0 -1 230))
+$btnClave = New-Boton 'Poner contraseña' 220 32 $true
+$btnClave.Top = 0
+Agregar-Nota $sub 38 'Pegá una o varias páginas (o links enteros) y tocá "Bloquear".' 22
+$sub.Controls.Add((Reg $btnClave 'der'))
+$txtWeb = New-Object System.Windows.Forms.TextBox
+$txtWeb.Multiline = $true; $txtWeb.ScrollBars = 'None'; $txtWeb.WordWrap = $true; $txtWeb.AcceptsReturn = $true
+$txtWeb.BackColor = $cPanel; $txtWeb.ForeColor = $cTexto; $txtWeb.BorderStyle = 'FixedSingle'
+$txtWeb.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+$txtWeb.Location = New-Object System.Drawing.Point(0, 64)
+$txtWeb.Height = 46
+$sub.Controls.Add((Reg $txtWeb 'full' 0 -1 140))
+$btnBloquear = New-Boton 'Bloquear' 130 46 $true
+$btnBloquear.Top = 64
+$sub.Controls.Add((Reg $btnBloquear 'der'))
+$lblDetectadas = New-Texto '' 0 112 400 20 $fChica $cTexto2
+$sub.Controls.Add((Reg $lblDetectadas 'full'))
+$sub.Controls.Add((New-Texto 'Ver:' 0 136 50 34 $fDesc $cTexto2))
+$ListasRapidas = @{ redes = @('facebook.com', 'instagram.com', 'tiktok.com', 'x.com', 'twitter.com', 'snapchat.com', 'reddit.com'); videos = @('youtube.com', 'twitch.tv', 'netflix.com', 'kick.com'); apuestas = @('bet365.com', 'betano.com', 'codere.com', 'bplay.bet.ar', 'stake.com'); adultos = @('pornhub.com', 'xvideos.com', 'xvideos.es', 'xvideos2.com', 'xnxx.com', 'xnxx.es', 'xhamster.com', 'xhamster.desi', 'redtube.com', 'youporn.com', 'tube8.com', 'spankbang.com', 'eporner.com', 'txxx.com', 'hclips.com', 'porn.com', 'beeg.com', 'tnaflix.com', 'empflix.com', 'drtuber.com', 'sunporno.com', 'motherless.com', 'pornhd.com', 'porntrex.com', 'youjizz.com', 'thumbzilla.com', '4tube.com', 'porntube.com', 'fuq.com', 'hqporner.com', 'daftsex.com', 'cumlouder.com', 'brazzers.com', 'onlyfans.com', 'fansly.com', 'chaturbate.com', 'stripchat.com', 'bongacams.com', 'livejasmin.com', 'cam4.com', 'camsoda.com', 'myfreecams.com', 'rule34.xxx', 'e-hentai.org', 'nhentai.net', 'hanime.tv', '3movs.com', 'pornone.com', 'perfectgirls.net', 'noodlemagazine.com', 'faphouse.com', 'manyvids.com', 'clips4sale.com', 'erome.com', 'redgifs.com', 'imagefap.com', 'xxxbunker.com', 'pornpics.com', 'sxyprn.com', 'tktube.com') }
+$script:CatsMarcadas = @{}
+$botonesCat = @()
+$xc = 56
+foreach ($cat in @(@('Bloqueadas', ''), @('Redes', 'redes'), @('Videos', 'videos'), @('Apuestas', 'apuestas'), @('Adultos', 'adultos'))) {
+    $bc = New-Boton $cat[0] 100 34
+    $bc.Width = [System.Windows.Forms.TextRenderer]::MeasureText($cat[0], $fNegrita).Width + 30
+    $bc.Location = New-Object System.Drawing.Point($xc, 134)
+    $bc.Tag = $cat[1]
+    $bc.Add_Click({ Elegir-VistaWeb ([string]$this.Tag) })
+    $sub.Controls.Add($bc)
+    $botonesCat += $bc
+    $xc += $bc.Width + 6
+}
+$sub.Controls.Add((New-Texto 'Buscar:' 0 176 50 30 $fDesc $cTexto2))
+$txtBuscarWeb = New-Object System.Windows.Forms.TextBox
+$txtBuscarWeb.BackColor = $cPanel; $txtBuscarWeb.ForeColor = $cTexto; $txtBuscarWeb.BorderStyle = 'FixedSingle'
+$txtBuscarWeb.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+$txtBuscarWeb.Location = New-Object System.Drawing.Point(56, 176)
+$sub.Controls.Add((Reg $txtBuscarWeb 'full'))
+$listaWebs = New-ListaLinda $true 40 $fNormal 'No hay páginas bloqueadas.'
+$listaWebs.Location = New-Object System.Drawing.Point(0, 214)
+$sub.Controls.Add((Reg $listaWebs 'full' 0 56))
+$btnDesbloquear = New-Boton 'Desbloquear las marcadas' 200 44
+$sub.Controls.Add((Reg $btnDesbloquear 'h0' 46))
+$btnTodasWebs = New-Boton 'Marcar todas' 200 44
+$sub.Controls.Add((Reg $btnTodasWebs 'h1' 46))
+$listaWebs.Tag.BtnTodas = $btnTodasWebs
+
+$sub = $pestNet.Paneles['Mi red']
+$btnMiRed = New-Boton 'Buscar aparatos conectados' 400 46 $true
+$sub.Controls.Add((Reg $btnMiRed 'full'))
+$listaRed = New-ListaLinda $false 44 $fNormal 'Tocá el botón para ver qué celulares, PCs, televisores y otros aparatos están en tu red.'
+$listaRed.Location = New-Object System.Drawing.Point(0, 56)
+$sub.Controls.Add((Reg $listaRed 'full' 0 30))
+$sub.Controls.Add((Reg (New-Texto 'Si ves algo que no reconocés, cambiá la contraseña del WiFi desde la configuración del router.' 0 0 400 24 $fChica $cTexto2) 'full' 26))
+
+$sub = $pestNet.Paneles['Reparar']
+$null = Agregar-Fila $sub 0 'Limpiar DNS' 'Borra la memoria de direcciones. Sirve si una página no abre o abre una vieja.' $tRedFlush
+$null = Agregar-Fila $sub 58 'Renovar conexión' 'Pide una dirección nueva al router. Se corta internet unos segundos.' $tRedRenovar
+$btnRedReset = Agregar-Fila $sub 116 'Reiniciar la red de Windows' 'Para cuando internet anda mal y nada lo arregla. Después hay que reiniciar la PC.'
+
+# ==========================================================
+#   SECCIÓN: Productividad
+# ==========================================================
+$sProd = Nueva-Seccion 'Productividad' 'Productividad' 'Concentrate, trabajá por bloques y mantené todo ordenado.'
+$pestProd = New-Pestanas $sProd 70 @('Concentración', 'Pomodoro', 'Escritorio y atajos')
+$sub = $pestProd.Paneles['Concentración']
+$sub.Controls.Add((New-Texto 'Durante:' 0 4 70 30 $fNegrita $cTexto))
+$segDuracion = New-Segmentos $sub 72 0 @(@{ Texto = '25 min'; Valor = '25' }, @{ Texto = '1 hora'; Valor = '60' }, @{ Texto = '2 horas'; Valor = '120' }, @{ Texto = 'Hasta que la termine'; Valor = '0' }) $null 34
+Segmentos-Marcar $segDuracion '60'
+$sub.Controls.Add((New-Texto 'Cerrar juegos y Discord:' 0 46 170 30 $fNegrita $cTexto))
+$segCerrarJ = New-Segmentos $sub 172 42 @(@{ Texto = 'Sí'; Valor = 'si' }, @{ Texto = 'No'; Valor = 'no' }) $null 34
+Segmentos-Marcar $segCerrarJ 'si'
+$lblConc = New-Texto 'Marcá las páginas que te distraen. Se bloquean y se apagan los avisos de Windows. Termina sola a la hora elegida.' 0 84 400 40 $fDesc $cTexto2
+$sub.Controls.Add((Reg $lblConc 'full'))
+$txtSitio = New-Object System.Windows.Forms.TextBox
+$txtSitio.BackColor = $cPanel; $txtSitio.ForeColor = $cTexto; $txtSitio.BorderStyle = 'FixedSingle'
+$txtSitio.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+$txtSitio.Location = New-Object System.Drawing.Point(0, 128)
+$sub.Controls.Add((Reg $txtSitio 'full' 0 -1 150))
+$btnAgregarSitio = New-Boton 'Agregar página' 140 30
+$btnAgregarSitio.Top = 128
+$sub.Controls.Add((Reg $btnAgregarSitio 'der'))
+$listaSitios = New-ListaLinda $true 36 $fNormal ''
+$listaSitios.Location = New-Object System.Drawing.Point(0, 168)
+$sub.Controls.Add((Reg $listaSitios 'full' 0 56))
+$btnConcSi = New-Boton 'Empezar concentración' 200 44 $true
+$sub.Controls.Add((Reg $btnConcSi 'h0' 46))
+$btnConcNo = New-Boton 'Terminar ahora' 200 44
+$sub.Controls.Add((Reg $btnConcNo 'h1' 46))
+
+$sub = $pestProd.Paneles['Pomodoro']
+Agregar-Nota $sub 0 'Trabajá concentrado un rato y descansá otro. Te avisa con un sonido y un cartel de Windows cuando cambia.' 42
+$cardPomo = New-Tarjeta $sub 48 150
+$lblPomoFase = New-Texto 'Listo para empezar' 0 14 400 26 $fSub $cAcentoSuave
+$lblPomoFase.TextAlign = 'MiddleCenter'
+$cardPomo.Controls.Add((Reg $lblPomoFase 'full'))
+$lblPomo = New-Texto '25:00' 0 42 400 70 (New-Object System.Drawing.Font('Segoe UI Semibold', 40)) $cTexto
+$lblPomo.TextAlign = 'MiddleCenter'
+$cardPomo.Controls.Add((Reg $lblPomo 'full'))
+$lblPomoHoy = New-Texto '' 0 114 400 24 $fDesc $cTexto2
+$lblPomoHoy.TextAlign = 'MiddleCenter'
+$cardPomo.Controls.Add((Reg $lblPomoHoy 'full'))
+$sub.Controls.Add((New-Texto 'Trabajo:' 0 214 70 30 $fNegrita $cTexto))
+$segPomoT = New-Segmentos $sub 76 210 @(@{ Texto = '25 min'; Valor = '25' }, @{ Texto = '45 min'; Valor = '45' }, @{ Texto = '50 min'; Valor = '50' }) { param($v) Pomo-Reiniciar } 34
+Segmentos-Marcar $segPomoT '25'
+$sub.Controls.Add((New-Texto 'Descanso:' 0 256 74 30 $fNegrita $cTexto))
+$segPomoD = New-Segmentos $sub 76 252 @(@{ Texto = '5 min'; Valor = '5' }, @{ Texto = '10 min'; Valor = '10' }, @{ Texto = '15 min'; Valor = '15' }) $null 34
+Segmentos-Marcar $segPomoD '5'
+$btnPomo = New-Boton 'Empezar' 200 46 $true
+$btnPomo.Location = New-Object System.Drawing.Point(0, 302)
+$sub.Controls.Add((Reg $btnPomo 'h0'))
+$btnPomoReset = New-Boton 'Reiniciar' 200 46
+$btnPomoReset.Location = New-Object System.Drawing.Point(0, 302)
+$sub.Controls.Add((Reg $btnPomoReset 'h1'))
+
+$sub = $pestProd.Paneles['Escritorio y atajos']
+$null = Agregar-Fila $sub 0 'Ordenar el escritorio' 'Pone cada archivo del escritorio en su carpeta (Imágenes, Documentos, etc.).' $tOrdenar
+$null = Agregar-Fila $sub 58 'Deshacer el último orden' 'Devuelve los archivos al escritorio, como estaban.' $tDeshacerOrden
+Inter-Ajuste $sub 116 'clip' 'Historial del portapapeles' 'Con Windows + V ves todo lo que copiaste, no solo lo último.'
+Inter-Ajuste $sub 182 'toast' 'No molestar' 'No te aparecen avisos de Windows mientras trabajás o jugás.'
+
+# ==========================================================
+#   SECCIÓN: Desarrollo personal
+# ==========================================================
+$sDes = Nueva-Seccion 'Bienestar' 'Bienestar' 'Hábitos, cómo usás la PC, tu diario y pausas para cuidarte.'
+$pestDes = New-Pestanas $sDes 70 @('Hábitos', 'Uso de la PC', 'Diario', 'Pausas')
+$sub = $pestDes.Paneles['Hábitos']
+Agregar-Nota $sub 0 'Tocá un hábito para marcarlo como hecho hoy. El número es tu racha de días seguidos.' 22
+$script:EmojiHab = '💧'
+$btnEmoji = New-Boton $script:EmojiHab 52 36
+$btnEmoji.Font = New-Object System.Drawing.Font('Segoe UI Emoji', 14)
+$btnEmoji.Location = New-Object System.Drawing.Point(0, 30)
+$sub.Controls.Add($btnEmoji)
+$txtHab = New-Object System.Windows.Forms.TextBox
+$txtHab.BackColor = $cPanel; $txtHab.ForeColor = $cTexto; $txtHab.BorderStyle = 'FixedSingle'
+$txtHab.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+$txtHab.Location = New-Object System.Drawing.Point(60, 32)
+$sub.Controls.Add((Reg $txtHab 'full' 0 -1 140))
+$btnAgregarHab = New-Boton 'Agregar hábito' 130 34 $true
+$btnAgregarHab.Top = 31
+$sub.Controls.Add((Reg $btnAgregarHab 'der'))
+$listaHab = New-ListaLinda $true 46 (New-Object System.Drawing.Font('Segoe UI Emoji', 11)) 'Escribí un hábito (ej: "Tomar 2 litros de agua"), elegí un dibujito y tocá "Agregar hábito".'
+$listaHab.Location = New-Object System.Drawing.Point(0, 78)
+$sub.Controls.Add((Reg $listaHab 'full' 0 56))
+$btnHabSemana = New-Boton 'Resumen de la semana' 200 44
+$sub.Controls.Add((Reg $btnHabSemana 'h0' 46))
+$btnHabEditar = New-Boton 'Borrar hábitos' 200 44
+$sub.Controls.Add((Reg $btnHabEditar 'h1' 46))
+
+$sub = $pestDes.Paneles['Uso de la PC']
+$lblUsoTotal = New-Texto 'Hoy: -' 0 0 400 30 $fSub $cTexto
+$sub.Controls.Add((Reg $lblUsoTotal 'full'))
+$segUso = New-Segmentos $sub 0 36 @(@{ Texto = 'Hoy'; Valor = '0' }, @{ Texto = 'Ayer'; Valor = '1' }, @{ Texto = 'Últimos 7 días'; Valor = '7' }) { param($v) Llenar-Uso } 34
+Segmentos-Marcar $segUso '0'
+$listaUso = New-ListaLinda $false 40 $fNormal 'Todavía no hay datos. Se cuenta mientras el programa está abierto (podés minimizarlo).'
+$listaUso.Location = New-Object System.Drawing.Point(0, 80)
+$sub.Controls.Add((Reg $listaUso 'full' 0 30))
+$notaUso = New-Texto 'Cuenta en qué programa estás mientras el Optimizador está abierto. Si no tocás nada por 2 minutos, no cuenta.' 0 0 400 26 $fChica $cTexto2
+$sub.Controls.Add((Reg $notaUso 'full' 26))
+
+$sub = $pestDes.Paneles['Diario']
+$btnDiaAnt = New-Boton '<' 44 34
+$btnDiaAnt.Location = New-Object System.Drawing.Point(0, 0)
+$sub.Controls.Add($btnDiaAnt)
+$lblDia = New-Texto '' 50 0 220 34 $fSub $cTexto
+$lblDia.TextAlign = 'MiddleCenter'
+$sub.Controls.Add($lblDia)
+$btnDiaSig = New-Boton '>' 44 34
+$btnDiaSig.Location = New-Object System.Drawing.Point(276, 0)
+$sub.Controls.Add($btnDiaSig)
+$sub.Controls.Add((New-Texto '¿Cómo te sentiste?' 0 46 140 34 $fNegrita $cTexto))
+$segAnimo = New-Segmentos $sub 142 42 @(@{ Texto = 'Muy bien'; Valor = '5' }, @{ Texto = 'Bien'; Valor = '4' }, @{ Texto = 'Normal'; Valor = '3' }, @{ Texto = 'Mal'; Valor = '2' }, @{ Texto = 'Muy mal'; Valor = '1' }) { param($v) Guardar-Dia } 34
+$txtDiario = New-Object System.Windows.Forms.TextBox
+$txtDiario.Multiline = $true; $txtDiario.ScrollBars = 'None'; $txtDiario.WordWrap = $true; $txtDiario.AcceptsReturn = $true
+$txtDiario.BackColor = $cPanel; $txtDiario.ForeColor = $cTexto; $txtDiario.BorderStyle = 'FixedSingle'
+$txtDiario.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+$txtDiario.Location = New-Object System.Drawing.Point(0, 88)
+$sub.Controls.Add((Reg $txtDiario 'full' 0 30))
+$notaDiario = New-Texto 'Escribí lo que quieras: cómo te fue, qué aprendiste, qué agradecés. Se guarda solo en tu PC.' 0 0 400 24 $fChica $cTexto2
+$sub.Controls.Add((Reg $notaDiario 'full' 24))
+
+$sub = $pestDes.Paneles['Pausas']
+Agregar-Nota $sub 0 'Te avisa con un cartel de Windows para que te cuides mientras usás la PC. Funciona con el programa abierto (podés minimizarlo).' 42
+$SiPausa = { param($k) $script:Datos.Pausas[$k] = $true; Guardar-Datos; Poner-Interruptor $k $true; $script:ProxPausa[$k] = (Get-Date).AddMinutes($Pausas[$k].Min) }
+$NoPausa = { param($k) $script:Datos.Pausas[$k] = $false; Guardar-Datos; Poner-Interruptor $k $false }
+$Pausas = [ordered]@{
+    vista = @{ T = 'Descansar la vista'; D = 'Cada 20 min: mirá algo lejos durante 20 segundos.'; Min = 20; Msj = 'Mirá algo lejos durante 20 segundos. Tus ojos te lo agradecen.' }
+    agua = @{ T = 'Tomar agua'; D = 'Cada 1 hora: un vaso de agua.'; Min = 60; Msj = 'Es hora de tomar un vaso de agua.' }
+    estirar = @{ T = 'Pararse y estirar'; D = 'Cada 50 min: levantate y estirá un par de minutos.'; Min = 50; Msj = 'Levantate y estirá las piernas y la espalda un par de minutos.' }
+    postura = @{ T = 'Revisar la postura'; D = 'Cada 30 min: espalda derecha y hombros sueltos.'; Min = 30; Msj = 'Enderezá la espalda y aflojá los hombros.' }
+}
+$yp = 50
+foreach ($k in $Pausas.Keys) { Agregar-Interruptor $sub $yp $k $Pausas[$k].T $Pausas[$k].D $SiPausa $NoPausa; $yp += 66 }
+
+# ==========================================================
+#   SECCIÓN: Seguridad
+# ==========================================================
+$sSeg = Nueva-Seccion 'Seguridad' 'Seguridad y privacidad' 'Revisá que la PC esté protegida y que Windows no mande tus datos.'
+$pestSeg = New-Pestanas $sSeg 70 @('Revisión', 'Privacidad')
+$sub = $pestSeg.Paneles['Revisión']
+$btnRevisar = New-Boton 'Revisar ahora' 200 44 $true
+$btnRevisar.Location = New-Object System.Drawing.Point(0, 0)
+$sub.Controls.Add((Reg $btnRevisar 'h0'))
+$btnAnalizar = New-Boton 'Analizar con el antivirus' 200 44
+$btnAnalizar.Location = New-Object System.Drawing.Point(0, 0)
+$sub.Controls.Add((Reg $btnAnalizar 'h1'))
+$listaSeg = New-ListaLinda $false 48 $fNormal 'Tocá "Revisar ahora" para ver si tu PC está bien protegida.'
+$listaSeg.Location = New-Object System.Drawing.Point(0, 54)
+$sub.Controls.Add((Reg $listaSeg 'full' 0 56))
+$btnAbrirSeg = New-Boton 'Abrir Seguridad de Windows' 200 44
+$sub.Controls.Add((Reg $btnAbrirSeg 'h0' 46))
+$btnAbrirWU = New-Boton 'Buscar actualizaciones de Windows' 200 44
+$sub.Controls.Add((Reg $btnAbrirWU 'h1' 46))
+$sub = $pestSeg.Paneles['Privacidad']
+Inter-Ajuste $sub 0 'telemetria' 'Envío de datos al mínimo' 'Windows manda lo mínimo posible de cómo usás la PC.'
+Inter-Ajuste $sub 66 'anuncios' 'Publicidad personalizada apagada' 'Las apps no te muestran anuncios según lo que hacés.'
+Inter-Ajuste $sub 132 'sugerencias' 'Sin sugerencias ni anuncios de Windows' 'Sin "recomendaciones" ni apps que se instalan solas.'
+Inter-Ajuste $sub 198 'actividad' 'Historial de actividad apagado' 'Windows no guarda la lista de lo que hacés.'
+Inter-Ajuste $sub 264 'busquedaweb' 'Búsqueda sin internet en el menú Inicio' 'Buscar solo busca en tu PC: más rápido y privado.'
+Agregar-Nota $sub 334 'Todo se puede volver atrás tocando el interruptor o desde Resumen > "Cambios activos".' 22
+
+# ==========================================================
+#   SECCIÓN: Herramientas
+# ==========================================================
+$sHer = Nueva-Seccion 'Herramientas' 'Herramientas' 'Reparar, revisar y mantener tus programas al día.'
+$pestHer = New-Pestanas $sHer 70 @('Útiles', 'Programas', 'Actualizar', 'Apps de Windows')
+$sub = $pestHer.Paneles['Útiles']
+$null = Agregar-Fila $sub 0 'Punto de restauración' 'Guarda una "foto" de Windows para volver atrás si algo sale mal.' $tPunto
+$btnReparar = Agregar-Fila $sub 58 'Reparar Windows' 'Busca y arregla archivos de Windows dañados. Tarda de 10 a 30 minutos.'
+$null = Agregar-Fila $sub 116 'Salud de los discos' 'Si están bien, su temperatura y cuánto se gastaron.' $tDiscos
+$null = Agregar-Fila $sub 174 'Informe de la PC' 'Un resumen con todos los datos de la PC. Para venderla o llevarla a arreglar.' $tInformePC
+$null = Agregar-Fila $sub 232 'Reiniciar el escritorio' 'Si la barra de tareas o el escritorio se trabaron, los vuelve a abrir.' $tReiniciarExplorador
+$null = Agregar-Fila $sub 290 'Informe de batería' 'Solo notebooks: cuánto carga la batería comparado con cuando era nueva.' $tBateriaPC
+$aProg = Armar-PestanaApps $pestHer.Paneles['Programas'] 'Los programas que más ocupan aparecen arriba. Al desinstalar se abre el desinstalador de cada programa: seguí sus pasos.' @(@{ Texto = 'Todos'; Valor = '' }, @{ Texto = 'Pesados (+1 GB)'; Valor = 'pesado' }, @{ Texto = 'Instalados hace +1 año'; Valor = 'viejo' }) 'Desinstalar marcados' 'Abrir "Aplicaciones" de Windows' 'Tocá "Actualizar lista" para ver tus programas.'
+$aAct = Armar-PestanaApps $pestHer.Paneles['Actualizar'] 'Programas que tienen una versión nueva. Actualizar los hace más seguros y a veces más rápidos.' @(@{ Texto = 'Todos'; Valor = '' }) 'Actualizar marcados' 'Marcar todos y actualizar' 'Tocá "Actualizar lista" para buscar (tarda un minuto).'
+Estilo-Boton $aAct.Si $true
+$aAppsWin = Armar-PestanaApps $pestHer.Paneles['Apps de Windows'] 'Apps que vienen con Windows y casi nadie usa. Quitarlas libera espacio y procesos. Si alguna te hace falta, se vuelve a instalar gratis desde la Microsoft Store.' @(@{ Texto = 'Todas'; Valor = '' }) 'Quitar las marcadas' 'Abrir la Microsoft Store' 'Tocá "Actualizar lista".'
+
+
+# ==========================================================
+#   Cartel propio de la app (avisos y confirmaciones)
+# ==========================================================
+$capa = New-Object System.Windows.Forms.Panel
+$capa.BackColor = $cLogFondo
+$capa.Visible = $false
+$tarjetaCapa = New-Object System.Windows.Forms.Panel
+$tarjetaCapa.Size = New-Object System.Drawing.Size(560, 260)
+$tarjetaCapa.BackColor = $cPanel
+$bordeCapa = New-Object System.Windows.Forms.Panel
+$bordeCapa.Dock = 'Top'
+$bordeCapa.Height = 4
+$bordeCapa.BackColor = $cAcento
+$tarjetaCapa.Controls.Add($bordeCapa)
+$lblCapa = New-Texto '' 28 28 504 150 $fNormal $cTexto
+$tarjetaCapa.Controls.Add($lblCapa)
+$btnNo = New-Boton 'Cancelar' 240 46
+$btnSi = New-Boton 'Aceptar' 240 46 $true
+$tarjetaCapa.Controls.Add($btnNo)
+$tarjetaCapa.Controls.Add($btnSi)
+$capa.Controls.Add($tarjetaCapa)
+$form.Controls.Add($capa)
+$script:AccionCapa = $null
+
+function Centrar-Capa {
+    $tarjetaCapa.Left = [int](($capa.Width - $tarjetaCapa.Width) / 2)
+    $tarjetaCapa.Top = [int](($capa.Height - $tarjetaCapa.Height) / 2)
+}
+function Mostrar-Confirmacion([string]$texto, [string]$si, [scriptblock]$alAceptar) {
+    $lblCapa.Text = $texto
+    $alto = [System.Windows.Forms.TextRenderer]::MeasureText($texto, $fNormal, (New-Object System.Drawing.Size(504, 2000)), [System.Windows.Forms.TextFormatFlags]'WordBreak').Height
+    $lblCapa.Height = [Math]::Max(40, $alto + 6)
+    $btnNo.Location = New-Object System.Drawing.Point(28, ($lblCapa.Bottom + 22))
+    $btnSi.Location = New-Object System.Drawing.Point(292, ($lblCapa.Bottom + 22))
+    $tarjetaCapa.Height = $btnSi.Bottom + 26
+    $btnSi.Text = $si
+    $btnNo.Visible = $true
+    $script:AccionCapa = $alAceptar
+    $capa.Location = New-Object System.Drawing.Point(0, 0)
+    $capa.Size = $form.ClientSize
+    Centrar-Capa
+    $capa.Visible = $true
+    $capa.BringToFront()
+    [void]$btnSi.Focus()
+}
+function Mostrar-Aviso([string]$texto) {
+    Mostrar-Confirmacion $texto 'Entendido' $null
+    $btnNo.Visible = $false
+    $btnSi.Left = [int](($tarjetaCapa.Width - $btnSi.Width) / 2)
+}
+$btnSi.Add_Click({
+    $capa.Visible = $false
+    $accion = $script:AccionCapa
+    $script:AccionCapa = $null
+    if ($accion) { & $accion }
+})
+$btnNo.Add_Click({ $capa.Visible = $false; $script:AccionCapa = $null })
+$form.Add_KeyDown({
+    param($s, $e)
+    if ($capa.Visible -and $e.KeyCode -eq 'Escape') { $capa.Visible = $false; $script:AccionCapa = $null; $e.Handled = $true }
+})
+
+
+function Formato-Reloj([double]$seg) {
+    $t = [TimeSpan]::FromSeconds([Math]::Floor($seg))
+    if ($t.TotalHours -ge 1) { return ('{0}:{1:00}:{2:00}' -f [int][Math]::Floor($t.TotalHours), $t.Minutes, $t.Seconds) }
+    return ('{0}:{1:00}' -f $t.Minutes, $t.Seconds)
+}
+
+function Formato-Tiempo([double]$seg) {
+    if ($seg -lt 60) { return 'menos de 1 minuto' }
+    $min = [int][Math]::Ceiling($seg / 60)
+    if ($min -lt 60) { if ($min -eq 1) { return '1 minuto' } else { return ([string]$min + ' minutos') } }
+    $h = [int][Math]::Floor($min / 60)
+    return ([string]$h + ' h ' + ($min % 60) + ' min')
+}
+
+$script:Marquesina = 0
+function Dibujar-Progreso {
+    $w = $barra.Width
+    if (-not $Sync.Ocupado) { return }
+    $p = [double]$Sync.Progreso
+    $lblPaso.Text = [string]$Sync.Paso
+    $transcurrido = ([DateTime]::Now - $script:InicioTarea).TotalSeconds
+    $lleva = 'Lleva ' + (Formato-Reloj $transcurrido)
+    if ($p -ge 0) {
+        $pe = [int][Math]::Floor([Math]::Min(100, $p))
+        $relleno.Left = 0
+        $relleno.Width = [int]($w * $pe / 100)
+        $lblPct.Text = [string]$pe + '%'
+        $lblFalta.Text = 'Falta ' + (100 - $pe) + '%'
+        if ($pe -ge 3 -and $pe -lt 100 -and $transcurrido -gt 5) {
+            $resta = $transcurrido * (100 - $p) / [Math]::Max(1, $p)
+            $lblTiempo.Text = $lleva + '   ·   faltan aprox. ' + (Formato-Tiempo $resta)
+        } else {
+            $lblTiempo.Text = $lleva + '   ·   calculando cuánto falta...'
+        }
+    } else {
+        $script:Marquesina = ($script:Marquesina + 16) % ($w + 180)
+        $relleno.Width = 180
+        $relleno.Left = $script:Marquesina - 180
+        $lblPct.Text = '...'
+        $lblFalta.Text = 'Trabajando'
+        $lblTiempo.Text = $lleva + '   ·   esta parte no se puede medir en porcentaje'
+    }
+}
+
+function Mostrar-Terminado {
+    $relleno.Left = 0
+    $relleno.Width = $barra.Width
+    $relleno.BackColor = $cVerde
+    $lblPct.Text = '100%'
+    $lblFalta.Text = 'Terminado'
+    $seg = ([DateTime]::Now - $script:InicioTarea).TotalSeconds
+    $lblTiempo.Text = 'Tardó ' + (Formato-Reloj $seg)
+    $lblPaso.Text = [string]$Sync.Paso
+}
+
+
+# ==========================================================
+#   Elegir el color de la app
+# ==========================================================
+function Aplicar-Tema([string]$nombre) {
+    if (-not $Temas.Contains($nombre)) { return }
+    $t = $Temas[$nombre]
+    $viejoA = $cAcento.ToArgb(); $viejoS = $cAcentoSuave.ToArgb()
+    $script:cAcento = Color $t[0]
+    $script:cAcento2 = Color $t[1]
+    $script:cAcentoSuave = Color $t[2]
+    $script:TemaActual = $nombre
+    $pila = New-Object System.Collections.Stack
+    $pila.Push($form)
+    while ($pila.Count -gt 0) {
+        $c = $pila.Pop()
+        foreach ($h in $c.Controls) {
+            if ($h.ForeColor.ToArgb() -eq $viejoS) { $h.ForeColor = $cAcentoSuave }
+            if ($h.BackColor.ToArgb() -eq $viejoA) { $h.BackColor = $cAcento }
+            $pila.Push($h)
+        }
+    }
+    $form.Invalidate($true)
+}
+
+$capaColor = New-Object System.Windows.Forms.Panel
+$capaColor.BackColor = $cLogFondo
+$capaColor.Visible = $false
+$cardColor = New-Object System.Windows.Forms.Panel
+$cardColor.Size = New-Object System.Drawing.Size(420, 624)
+$cardColor.BackColor = $cPanel
+Doble-Buffer $cardColor
+$cardColor.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
+$capaColor.Controls.Add($cardColor)
+$cardColor.Controls.Add((New-Texto 'Apariencia: elegí el color' 24 20 372 28 $fSub $cTexto))
+$cardColor.Controls.Add((New-Texto 'Se cambia al instante y queda guardado para la próxima vez.' 24 48 372 22 $fChica $cTexto2))
+$muestras = @()
+$i = 0
+foreach ($nom in $Temas.Keys) {
+    $m = New-Object System.Windows.Forms.Panel
+    $m.Size = New-Object System.Drawing.Size(116, 100)
+    $m.Location = New-Object System.Drawing.Point((24 + ($i % 3) * 124), (82 + [Math]::Floor($i / 3) * 106))
+    $m.BackColor = $cPanel
+    $m.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $m.Tag = $nom
+    Doble-Buffer $m
+    $m.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+        $g.Clear($s.Parent.BackColor)
+        $col = Color $Temas[$s.Tag][0]
+        $x = [int](($s.Width - 56) / 2)
+        if ($script:TemaActual -eq $s.Tag) {
+            $lapiz = New-Object System.Drawing.Pen($cTexto, 3)
+            $g.DrawEllipse($lapiz, ($x - 5), 3, 66, 66)
+            $lapiz.Dispose()
+        }
+        $ruta = Ruta-Redonda $x 8 56 56 28
+        Pintar-Metal $g $ruta 8 56 $col 24
+        $ruta.Dispose()
+        $tc = $cTexto2
+        if ($script:TemaActual -eq $s.Tag) { $tc = $cTexto }
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Tag, $fNegrita, (New-Object System.Drawing.Rectangle(0, 72, $s.Width, 24)), $tc, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter')
+    })
+    $m.Add_Click({
+        Aplicar-Tema $this.Tag
+        $script:Datos.Tema = $this.Tag
+        Guardar-Datos
+        foreach ($x in $muestras) { $x.Invalidate() }
+    })
+    $cardColor.Controls.Add($m)
+    $muestras += , $m
+    $i++
+}
+$btnListoColor = New-Boton 'Listo' 372 44 $true
+$btnListoColor.Location = New-Object System.Drawing.Point(24, 562)
+
+# Opción: abrir siempre en pantalla completa (lo lee la pantalla de inicio al arrancar)
+$ArchivoVentana = [System.IO.Path]::Combine([Environment]::GetFolderPath('ApplicationData'), 'OptimizadorPC', 'ventana.txt')
+$cardColor.Controls.Add((New-Texto 'Abrir siempre en pantalla completa' 24 516 230 36 $fNegrita $cTexto))
+$segVentana = New-Segmentos $cardColor 262 517 @(@{ Texto = 'Sí'; Valor = 'max' }, @{ Texto = 'No'; Valor = 'normal' }) {
+    param($v)
+    try {
+        $dv = Split-Path -Parent $ArchivoVentana
+        if (-not (Test-Path -LiteralPath $dv)) { New-Item -ItemType Directory -Path $dv -Force | Out-Null }
+        [System.IO.File]::WriteAllText($ArchivoVentana, $v)
+    } catch {}
+    if ($v -eq 'max') { $form.WindowState = 'Maximized' } else { $form.WindowState = 'Normal' }
+} 34
+$modoV = 'normal'; try { if ((Test-Path -LiteralPath $ArchivoVentana) -and ([System.IO.File]::ReadAllText($ArchivoVentana).Trim() -eq 'max')) { $modoV = 'max' } } catch {}
+Segmentos-Marcar $segVentana $modoV
+
+$cardColor.Controls.Add($btnListoColor)
+$form.Controls.Add($capaColor)
+$btnListoColor.Add_Click({ $capaColor.Visible = $false })
+function Abrir-Apariencia {
+    $capaColor.Location = New-Object System.Drawing.Point(0, 0)
+    $capaColor.Size = $form.ClientSize
+    $cardColor.Left = [int](($capaColor.Width - $cardColor.Width) / 2)
+    $cardColor.Top = [int](($capaColor.Height - $cardColor.Height) / 2)
+    $capaColor.Visible = $true
+    $capaColor.BringToFront()
+}
+$btnColor.Add_Click({ Abrir-Apariencia })
+$form.Add_KeyDown({ param($s, $e) if ($capaColor.Visible -and $e.KeyCode -eq 'Escape') { $capaColor.Visible = $false } })
+
+
+
+# ==========================================================
+#   Datos guardados en la PC (nunca se pierden: copia de seguridad en cada guardado)
+# ==========================================================
+$RutaDatos = [System.IO.Path]::Combine($CarpetaDatos, 'datos.json')
+$script:Datos = @{
+    Tema = 'Azul'; Historial = (New-Object System.Collections.ArrayList); Juegos = (New-Object System.Collections.ArrayList)
+    Habitos = (New-Object System.Collections.ArrayList); Diario = @{}; Uso = @{}; Pausas = @{}; Pomodoros = @{}; Pruebas = (New-Object System.Collections.ArrayList); Clave = $null
+    Sitios = @('youtube.com', 'facebook.com', 'instagram.com', 'tiktok.com', 'x.com', 'reddit.com', 'twitch.tv', 'netflix.com')
+}
+function A-Hash($x) {
+    if ($null -eq $x) { return $null }
+    if ($x -is [System.Management.Automation.PSCustomObject]) { $h = @{}; foreach ($p in $x.PSObject.Properties) { $h[$p.Name] = A-Hash $p.Value }; return $h }
+    if ($x -is [System.Collections.IEnumerable] -and -not ($x -is [string])) { $l = New-Object System.Collections.ArrayList; foreach ($i in $x) { [void]$l.Add((A-Hash $i)) }; return , $l }
+    return $x
+}
+function Cargar-Datos {
+    if (-not (Test-Path -LiteralPath $RutaDatos)) { return }
+    try {
+        $j = A-Hash ([System.IO.File]::ReadAllText($RutaDatos, [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
+        foreach ($k in @($j.Keys)) { if ($null -ne $j[$k]) { $script:Datos[$k] = $j[$k] } }
+        foreach ($k in 'Historial', 'Juegos', 'Habitos', 'Pruebas') { if (-not ($script:Datos[$k] -is [System.Collections.ArrayList])) { $l = New-Object System.Collections.ArrayList; foreach ($i in @($script:Datos[$k])) { if ($null -ne $i) { [void]$l.Add($i) } }; $script:Datos[$k] = $l } }
+        foreach ($k in 'Diario', 'Uso', 'Pausas', 'Pomodoros') { if (-not ($script:Datos[$k] -is [hashtable])) { $script:Datos[$k] = @{} } }
+        foreach ($h in $script:Datos.Habitos) { if (-not ($h.Dias -is [System.Collections.ArrayList])) { $l = New-Object System.Collections.ArrayList; foreach ($d in @($h.Dias)) { if ($d) { [void]$l.Add([string]$d) } }; $h.Dias = $l } }
+    } catch {
+        try { Copy-Item -LiteralPath $RutaDatos -Destination ($RutaDatos + '.danado-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) -Force } catch {}
+        Log 'Ojo: no se pudieron leer tus datos guardados. Se guardó una copia aparte para no perderlos.'
+    }
+}
+function Guardar-Datos {
+    try {
+        $json = ConvertTo-Json -InputObject $script:Datos -Depth 8
+        $tmp = $RutaDatos + '.tmp'
+        [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+        if (Test-Path -LiteralPath $RutaDatos) { Copy-Item -LiteralPath $RutaDatos -Destination ($RutaDatos + '.bak') -Force }
+        Move-Item -LiteralPath $tmp -Destination $RutaDatos -Force
+    } catch { Log ('Ojo: no se pudieron guardar los datos: ' + $_.Exception.Message) }
+}
+function Hoy { return (Get-Date).ToString('yyyy-MM-dd') }
+
+# ==========================================================
+#   Tareas en segundo plano
+# ==========================================================
+$script:SeccionActual = $null
+function Mostrar-Seccion([string]$nombre) {
+    Cerrar-Menu
+    $script:SeccionActual = $nombre
+    foreach ($k in $secciones.Keys) { $secciones[$k].Visible = ($k -eq $nombre) }
+    foreach ($k in $botonesMenu.Keys) {
+        $m = $botonesMenu[$k]
+        if ($k -eq $nombre) { $m.T.ForeColor = $cTexto; $m.I.ForeColor = $cAcentoSuave } else { $m.T.ForeColor = $cTexto2; $m.I.ForeColor = $cTexto2 }
+        $m.P.Invalidate()
+        if ($m.P2) {
+            if ($k -eq $nombre) { $m.T2.ForeColor = $cTexto; $m.I2.ForeColor = $cAcentoSuave } else { $m.T2.ForeColor = $cTexto2; $m.I2.ForeColor = $cTexto2 }
+            $m.P2.Invalidate()
+        }
+    }
+    Aplicar-Layout
+    switch ($nombre) {
+        'Resumen' { Llenar-Historial }
+        'Rendimiento' { Auto-Cargar $pestVel.Actual }
+        'Limpieza' { Auto-Cargar $pestLim.Actual }
+        'Juegos' { Auto-Cargar $pestGam.Actual }
+        'Internet' { Auto-Cargar $pestNet.Actual }
+        'Productividad' { Llenar-Sitios }
+        'Bienestar' { Auto-Cargar $pestDes.Actual }
+        'Herramientas' { Auto-Cargar $pestHer.Actual }
+        'Seguridad' { Auto-Cargar $pestSeg.Actual }
+    }
+}
+
+$script:Tarea = $null
+$script:AlTerminar = $null
+$script:InicioTarea = [DateTime]::Now
+function Iniciar-Tarea([scriptblock]$trabajo, $argumento = $null, [scriptblock]$alTerminar = $null) {
+    if ($Sync.Ocupado) { Mostrar-Aviso 'Esperá a que termine lo que se está haciendo ahora.'; return $false }
+    $Sync.Ocupado = $true
+    $Sync.Progreso = 0
+    $Sync.Paso = 'Empezando...'
+    $Sync.Datos = $null
+    $script:InicioTarea = [DateTime]::Now
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ApartmentState = 'STA'
+    $rs.Open()
+    $rs.SessionStateProxy.SetVariable('Sync', $Sync)
+    $rs.SessionStateProxy.SetVariable('Arg', $argumento)
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    $null = $ps.AddScript($Ayudantes.ToString() + "`n" + $Comunes.ToString() + "`n" + $trabajo.ToString())
+    $script:Tarea = @{ PS = $ps; RS = $rs; H = $ps.BeginInvoke() }
+    $script:AlTerminar = $alTerminar
+    $lblTrabajo.Text = 'Trabajando... no apagues la PC'
+    return $true
+}
+
+$script:Refresco = $null
+function Iniciar-Refresco {
+    if ($script:Refresco) { return }
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.Open()
+    $rs.SessionStateProxy.SetVariable('Sync', $Sync)
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    $null = $ps.AddScript($Ayudantes.ToString() + "`n" + $Comunes.ToString() + "`n" + $tRefresco.ToString())
+    $script:Refresco = @{ PS = $ps; RS = $rs; H = $ps.BeginInvoke() }
+}
+
+function Formato-Duracion([double]$seg) {
+    $t = [TimeSpan]::FromSeconds($seg)
+    if ($t.TotalDays -ge 1) { return ([string][int][Math]::Floor($t.TotalDays) + ' d ' + $t.Hours + ' h') }
+    if ($t.TotalHours -ge 1) { return ([string]$t.Hours + ' h ' + $t.Minutes + ' min') }
+    return ([string][int][Math]::Max(1, $t.Minutes) + ' min')
+}
+
+# ==========================================================
+#   Estado en vivo
+# ==========================================================
+$Donde = @{
+    energia = 'Rendimiento > Ajustes'; visual = 'Rendimiento > Ajustes'; transp = 'Rendimiento > Ajustes'; fondoapps = 'Rendimiento > Ajustes'; inicio = 'Rendimiento > Ajustes'
+    gamemode = 'Juegos > Modo gaming'; dvr = 'Juegos > Modo gaming'; mouse = 'Juegos > Modo gaming'
+    hags = 'Juegos > Gráficos'; ventana = 'Juegos > Gráficos'; pantallacompleta = 'Juegos > Gráficos'; vbs = 'Juegos > Gráficos'
+    nagle = 'Juegos > Ajuste fino'; mmcss = 'Juegos > Ajuste fino'; red = 'Juegos > Ajuste fino'; timer = 'Juegos > Ajuste fino'; usb = 'Juegos > Ajuste fino'; redahorro = 'Juegos > Ajuste fino'; entrega = 'Juegos > Ajuste fino'; edge = 'Rendimiento > Ajustes'; widgets = 'Rendimiento > Ajustes'
+    respuesta = 'Rendimiento > Ajuste fino'; nucleos = 'Rendimiento > Ajuste fino'; throttling = 'Rendimiento > Ajuste fino'; menus = 'Rendimiento > Ajuste fino'; arranqueapps = 'Rendimiento > Ajuste fino'; cierre = 'Rendimiento > Ajuste fino'
+    toast = 'Productividad > Escritorio y atajos'; clip = 'Productividad > Escritorio y atajos'; dns = 'Internet > DNS'; bloqueo = 'Internet > Bloquear webs'; conc = 'Productividad > Concentración'
+    servicios = 'Rendimiento > Servicios'; autolimpieza = 'Limpieza > Limpiar'; doh = 'Internet > Bloquear webs'
+    telemetria = 'Seguridad > Privacidad'; anuncios = 'Seguridad > Privacidad'; sugerencias = 'Seguridad > Privacidad'; actividad = 'Seguridad > Privacidad'; busquedaweb = 'Seguridad > Privacidad'
+}
+$script:FirmaCambios = $null
+function Llenar-Estado {
+    $d = $Sync.EstadoVivo
+    if (-not $d) { return }
+    if ($null -ne $d.CPU) { $tarjetas['Procesador'].Text = [string]$d.CPU + '% en uso' }
+    if ($d.MEMTOTAL) { $tarjetas['Memoria libre'].Text = (Tamano $d.MEMLIBRE) }
+    if ($d.DISCO) { $tarjetas['Disco C libre'].Text = (Tamano $d.DISCO) }
+    if ($d.UP) { $tarjetas['Prendida hace'].Text = (Formato-Duracion $d.UP) }
+    if ($d.MEMTOTAL) { $lblModelo.Text = $env:COMPUTERNAME + '  -  ' + [Math]::Round($d.MEMTOTAL / 1GB) + ' GB de RAM' }
+    $lblActualizado.Text = 'Actualizado ' + (Get-Date -Format 'HH:mm:ss')
+    foreach ($k in 'energia', 'visual', 'transp', 'fondoapps', 'gamemode', 'dvr', 'mouse', 'hags', 'ventana', 'nagle', 'toast', 'clip', 'inicio', 'telemetria', 'anuncios', 'sugerencias', 'actividad', 'busquedaweb', 'autolimpieza', 'respuesta', 'nucleos', 'throttling', 'menus', 'arranqueapps', 'cierre', 'mmcss', 'red', 'timer', 'pantallacompleta', 'vbs', 'usb', 'redahorro', 'entrega', 'edge', 'widgets') { Poner-Interruptor $k ([bool]$d[$k]) }
+    Poner-Interruptor 'liviano' ([bool]($d.energia -and $d.visual -and $d.transp -and $d.fondoapps))
+    foreach ($k in @($botonesDns.Keys)) { Estilo-Boton $botonesDns[$k] ($k -eq [string]$d.DNS -or ($k -eq '' -and -not (@($d.CAMBIOS) -contains 'dns'))) }
+    # Cambios activos
+    $lista = @()
+    foreach ($k in @($d.CAMBIOS)) {
+        if ($NombresAjustes.ContainsKey($k)) { $lista += , @{ K = $k; T = $NombresAjustes[$k] } }
+        elseif ($k -eq 'dns') { $lista += , @{ K = 'dns'; T = ('DNS cambiado (' + $d.DNS + ')') } }
+        elseif ($k -eq 'servicios') { $lista += , @{ K = 'servicios'; T = ([string]$d.SERV + ' servicios de Windows apagados') } }
+    }
+    if ([int]$d.BLOQ -gt 0) { $lista += , @{ K = 'bloqueo'; T = ([string]$d.BLOQ + ' páginas bloqueadas') } }
+    if ($d.CONC) { $lista += , @{ K = 'conc'; T = 'Concentración activa' } }
+    if ($d.autolimpieza) { $lista += , @{ K = 'autolimpieza'; T = 'Limpieza automática semanal' } }
+    $firma = ($lista | ForEach-Object { $_.K + $_.T }) -join '|'
+    if ($firma -ne $script:FirmaCambios) {
+        $script:FirmaCambios = $firma
+        $marcadas = @{}
+        foreach ($it in $listaCambios.Tag.Items) { if ($it.M) { $marcadas[$it.D.K] = 1 } }
+        $items = @()
+        foreach ($c in $lista) { $items += , @{ T = ($c.T + '   ·   ' + $Donde[$c.K]); E = 'Activo'; C = $cAcentoSuave; M = $marcadas.ContainsKey($c.K); D = @{ K = $c.K } } }
+        Lista-Poner $listaCambios $items
+        if ($items.Count -gt 0) { $pestInicio.Botones['Cambios activos'].Text = 'Cambios activos (' + $items.Count + ')' } else { $pestInicio.Botones['Cambios activos'].Text = 'Cambios activos' }
+    }
+    if (-not $d.CONC -and $script:ConcActiva) { Conc-Terminada }
+}
+
+# ==========================================================
+#   Historial
+# ==========================================================
+function Registrar-Historial {
+    $d = $Sync.Datos
+    if (-not ($d -is [hashtable]) -or -not $d.Tipo) { return }
+    [void]$script:Datos.Historial.Add(@{ Fecha = (Get-Date).ToString('o'); Tipo = [string]$d.Tipo; Espacio = [double]$d.Liberado })
+    Guardar-Datos
+    Llenar-Historial
+}
+function Llenar-Historial {
+    $items = @(); [double]$total = 0; $n = 0
+    for ($i = $script:Datos.Historial.Count - 1; $i -ge 0; $i--) {
+        $h = $script:Datos.Historial[$i]
+        $f = ''; try { $f = ([DateTime]::Parse([string]$h.Fecha, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)).ToLocalTime().ToString('dd/MM/yyyy HH:mm') } catch {}
+        $e = ''; $c = $cTexto2
+        if ([double]$h.Espacio -ge 1MB) { $e = '+' + (Tamano ([double]$h.Espacio)) + ' libres'; $c = $cVerde; $total += [double]$h.Espacio }
+        if ($h.Tipo -eq 'Optimización completa') { $n++ }
+        $items += , @{ T = ($f + '   ·   ' + $h.Tipo); E = $e; C = $c }
+    }
+    Lista-Poner $listaHist $items
+    if ($items.Count -eq 0) { $lblTotales.Text = 'Todavía no hay nada guardado.' }
+    else { $lblTotales.Text = 'En total liberaste ' + (Tamano $total) + " de espacio.`n" + $n + ' optimizaciones completas.' }
+}
+
+# ==========================================================
+#   Listas
+# ==========================================================
+function Auto-Cargar([string]$n) {
+    if ($Sync.Ocupado) { return }
+    switch ($n) {
+        'Abierto ahora' { Cargar-Proc }
+        'Arranque' { if ($aArr.Lista.Tag.Items.Count -eq 0) { Cargar-Arr } }
+        'Mis juegos' { Cargar-Juegos }
+        'Servicios' { if ($aServ.Lista.Tag.Items.Count -eq 0) { Cargar-Serv } }
+        'Apps de Windows' { if ($aAppsWin.Lista.Tag.Items.Count -eq 0) { Cargar-AppsWin } }
+        'Bloquear webs' { Cargar-Bloqueo }
+        'Programas' { if ($aProg.Lista.Tag.Items.Count -eq 0) { Cargar-Prog } }
+        'Hábitos' { Llenar-Habitos }
+        'Uso de la PC' { Llenar-Uso }
+        'Diario' { Mostrar-Dia }
+        'Pausas' { foreach ($k in $Pausas.Keys) { Poner-Interruptor $k ([bool]$script:Datos.Pausas[$k]) } }
+    }
+}
+foreach ($p in @($pestVel, $pestLim, $pestGam, $pestNet, $pestDes, $pestHer, $pestProd, $pestSeg)) { $p.AlCambiar = { param($n) Auto-Cargar $n } }
+$pestInicio.AlCambiar = { param($n) if ($n -eq 'Historial') { Llenar-Historial }; if ($n -eq 'Puntaje') { Llenar-Pruebas } }
+
+# --- Qué está abierto ---
+function Cargar-Proc { $null = Iniciar-Tarea $tProcesos $null { Llenar-Proc } }
+function Llenar-Proc {
+    $items = @(); $apps = 0; [double]$tot = 0
+    foreach ($g in @($Sync.Datos)) {
+        if (-not $g) { continue }
+        $tot += $g.Mem
+        $nom = $g.Desc; if (-not $nom) { $nom = $g.N }
+        $mb = $g.Mem / 1MB
+        if ($mb -ge 800) { $c = $cRojo } elseif ($mb -ge 300) { $c = $cAmarillo } else { $c = $cTexto2 }
+        $txt = $nom
+        if ($g.Cpu -ge 1) { $txt += '   ·   procesador ' + [int]$g.Cpu + '%' }
+        if ($g.Sis) { $items += , @{ T = ($txt + '   ·   Sistema'); TC = $cTexto2; E = (Tamano $g.Mem); C = $c; G = 'sis'; M = $false; D = @{ N = $g.N; T = $nom; Sis = $true } } }
+        else { $items += , @{ T = $txt; E = (Tamano $g.Mem); C = $c; G = 'app'; M = $false; D = @{ N = $g.N; T = $nom } }; $apps++ }
+    }
+    Lista-Poner $aProc.Lista $items
+    Segmentos-Textos $aProc.Filtro @{ '' = ('Todo (' + $items.Count + ')'); 'app' = ('Programas (' + $apps + ')'); 'sis' = ('Sistema (' + ($items.Count - $apps) + ')') }
+    $d = $Sync.EstadoVivo
+    if ($d -and $d.MEMTOTAL) { $lblMemUso.Text = 'En uso: ' + (Tamano ($d.MEMTOTAL - $d.MEMLIBRE)) + ' de ' + (Tamano $d.MEMTOTAL) }
+}
+$aProc.Actualizar.Add_Click({ Cargar-Proc })
+$aProc.Si.Add_Click({
+    $sel = @(Lista-Marcadas $aProc.Lista)
+    $ok = @($sel | Where-Object { -not $_.Sis })
+    if ($ok.Count -eq 0) { Mostrar-Aviso 'Marcá programas para cerrar (los que no dicen "Sistema").'; return }
+    $script:SelProc = $ok
+    Mostrar-Confirmacion ('Se van a cerrar ' + $ok.Count + ' programas.' + "`n`n" + 'Si tenés algo sin guardar en ellos, se pierde. Guardalo antes.') 'Sí, cerrar' { $null = Iniciar-Tarea $tCerrarProcesos $script:SelProc { Cargar-Proc } }
+})
+$aProc.No.Add_Click({ Start-Process taskmgr.exe })
+
+# --- Arranque ---
+function Cargar-Arr { $null = Iniciar-Tarea $tArranque $null { Llenar-Arr } }
+function Llenar-Arr {
+    $items = @(); $on = 0
+    foreach ($a in @($Sync.Datos)) {
+        if (-not $a) { continue }
+        $exe = ''
+        if ($a.Cmd -match '([^\\"]+\.exe)') { $exe = '   ·   ' + $matches[1] }
+        if ($a.On) { $e = 'Activo'; $c = $cAmarillo; $g = 'on'; $on++ } else { $e = 'Sacado'; $c = $cVerde; $g = 'off' }
+        $items += , @{ T = ($a.N + $exe); E = $e; C = $c; G = $g; M = $false; D = $a }
+    }
+    Lista-Poner $aArr.Lista $items
+    Segmentos-Textos $aArr.Filtro @{ '' = ('Todos (' + $items.Count + ')'); 'on' = ('Activos (' + $on + ')'); 'off' = ('Sacados (' + ($items.Count - $on) + ')') }
+}
+$aArr.Actualizar.Add_Click({ Cargar-Arr })
+$aArr.Si.Add_Click({
+    $sel = Lista-Marcadas $aArr.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá en la lista lo que quieras sacar del arranque.'; return }
+    $null = Iniciar-Tarea $tArranqueCambiar @{ Items = $sel; On = $false } { Cargar-Arr }
+})
+$aArr.No.Add_Click({
+    $sel = Lista-Marcadas $aArr.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá en la lista lo que quieras volver a activar.'; return }
+    $null = Iniciar-Tarea $tArranqueCambiar @{ Items = $sel; On = $true } { Cargar-Arr }
+})
+
+# --- Limpieza ---
+function Cargar-Lim { $null = Iniciar-Tarea $tEscanearLimpieza $null { Llenar-Lim } }
+function Llenar-Lim {
+    $items = @(); [double]$tot = 0
+    foreach ($c in @($Sync.Datos)) {
+        if (-not $c) { continue }
+        $e = '—'; $col = $cTexto2
+        if ($c.B -ge 0) { $e = Tamano $c.B; if ($c.B -ge 500MB) { $col = $cAmarillo }; if ($c.M) { $tot += $c.B } }
+        $g = ''; if ($c.M) { $g = 'rec' }
+        $items += , @{ T = $c.N; E = $e; C = $col; G = $g; M = [bool]$c.M; D = @{ K = $c.K; N = $c.N } }
+    }
+    $aLim.Lista.Tag.Vacio = 'No hay nada para limpiar.'
+    Lista-Poner $aLim.Lista $items
+    Segmentos-Textos $aLim.Filtro @{ '' = 'Todo'; 'rec' = ('Recomendado (' + (Tamano $tot) + ')') }
+}
+$aLim.Actualizar.Add_Click({ Cargar-Lim })
+$aLim.No.Add_Click({ Cargar-Lim })
+$aLim.Si.Add_Click({
+    $sel = Lista-Marcadas $aLim.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá qué querés limpiar.'; return }
+    $script:SelLim = @($sel | ForEach-Object { $_.K })
+    if ($script:SelLim -contains 'papelera') {
+        Mostrar-Confirmacion ('Marcaste la papelera de reciclaje.' + "`n`n" + 'Lo que está en la papelera se borra para siempre. ¿Seguro?') 'Sí, limpiar' { $null = Iniciar-Tarea $tLimpiar $script:SelLim { Cargar-Lim } }
+    } else { $null = Iniciar-Tarea $tLimpiar $script:SelLim { Cargar-Lim } }
+})
+
+function Cargar-Grandes { $null = Iniciar-Tarea $tBuscarGrandes $null { Llenar-Grandes } }
+function Llenar-Grandes {
+    $items = @(); $gr = 0
+    foreach ($a in @($Sync.Datos)) {
+        if (-not $a) { continue }
+        $carp = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($a.R))
+        $txt = [System.IO.Path]::GetFileName($a.R) + '   ·   ' + $carp
+        if ($a.G -eq 'vieja') { $txt += '   ·   de ' + $a.F.ToString('dd/MM/yyyy') }
+        if ($a.G -eq 'grande') { $gr++ }
+        $items += , @{ T = $txt; E = (Tamano $a.B); C = $(if ($a.B -ge 2GB) { $cRojo } else { $cAmarillo }); G = $a.G; M = $false; D = $a }
+    }
+    $aGrandes.Lista.Tag.Vacio = 'No se encontraron archivos muy grandes ni descargas viejas. ¡Bien!'
+    Lista-Poner $aGrandes.Lista $items
+    Segmentos-Textos $aGrandes.Filtro @{ '' = ('Todos (' + $items.Count + ')'); 'grande' = ('Grandes (' + $gr + ')'); 'vieja' = ('Descargas viejas (' + ($items.Count - $gr) + ')') }
+}
+$aGrandes.Actualizar.Add_Click({ Cargar-Grandes })
+$aGrandes.Si.Add_Click({
+    $sel = Lista-Marcadas $aGrandes.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá los archivos que quieras mandar a la papelera.'; return }
+    $script:SelGr = $sel
+    Mostrar-Confirmacion ('Se van a mandar ' + $sel.Count + ' archivos a la papelera.' + "`n`n" + 'Si te arrepentís, los podés recuperar desde la papelera.') 'Sí, a la papelera' { $null = Iniciar-Tarea $tPapeleraArchivos $script:SelGr { Cargar-Grandes } }
+})
+$aGrandes.No.Add_Click({
+    $sel = Lista-Marcadas $aGrandes.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá un archivo para ver dónde está.'; return }
+    Start-Process explorer.exe -ArgumentList ('/select,"' + $sel[0].R + '"')
+})
+
+# --- Gaming ---
+$btnGamingSi.Add_Click({ $null = Iniciar-Tarea $tModoGaming 'on' })
+$btnGamingNo.Add_Click({ $null = Iniciar-Tarea $tModoGaming 'off' })
+function Cargar-Juegos { $null = Iniciar-Tarea $tJuegos @($script:Datos.Juegos) { Llenar-Juegos } }
+function Llenar-Juegos {
+    $items = @()
+    foreach ($j in @($Sync.Datos)) {
+        if (-not $j) { continue }
+        $e = 'Optimizado'; $c = $cVerde
+        if (-not ($j.Gpu -and $j.Pri)) { $e = 'Sin optimizar'; $c = $cAmarillo }
+        if (-not $j.Existe) { $e = 'No se encuentra'; $c = $cRojo }
+        $items += , @{ T = ([System.IO.Path]::GetFileNameWithoutExtension($j.R) + '   ·   ' + [System.IO.Path]::GetDirectoryName($j.R)); E = $e; C = $c; M = $false; D = $j }
+    }
+    Lista-Poner $aJuegos.Lista $items
+}
+$aJuegos.Actualizar.Add_Click({
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title = 'Elegí el archivo del juego (termina en .exe)'
+    $dlg.Filter = 'Juegos (*.exe)|*.exe'
+    $dlg.Multiselect = $true
+    if ($dlg.ShowDialog($form) -ne 'OK') { return }
+    foreach ($f in $dlg.FileNames) { if (-not ($script:Datos.Juegos -contains $f)) { [void]$script:Datos.Juegos.Add($f) } }
+    Guardar-Datos
+    $null = Iniciar-Tarea $tJuegoCambiar @{ Rutas = $dlg.FileNames; On = $true } { Cargar-Juegos }
+})
+$aJuegos.No.Add_Click({
+    $sel = Lista-Marcadas $aJuegos.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá los juegos que quieras quitar.'; return }
+    $rutas = @($sel | ForEach-Object { $_.R })
+    foreach ($r in $rutas) { $script:Datos.Juegos.Remove($r) }
+    Guardar-Datos
+    $null = Iniciar-Tarea $tJuegoCambiar @{ Rutas = $rutas; On = $false } { Cargar-Juegos }
+})
+
+# --- Internet ---
+$btnPrueba.Add_Click({
+    $lblMbps.Text = '...'; $lblPing.Text = '...'
+    $null = Iniciar-Tarea $tPrueba $null {
+        $r = $Sync.Datos
+        if ($r.Mbps) { $lblMbps.Text = [string]$r.Mbps } else { $lblMbps.Text = '-' }
+        if ($r.Ping) {
+            $lblPing.Text = [string]$r.Ping
+            if ($r.Ping -le 40) { $lblPing.ForeColor = $cVerde } elseif ($r.Ping -le 90) { $lblPing.ForeColor = $cAmarillo } else { $lblPing.ForeColor = $cRojo }
+        } else { $lblPing.Text = '-' }
+    }
+})
+function Cargar-Bloqueo { $null = Iniciar-Tarea $tListaBloqueo $null { Llenar-Bloqueo } }
+$script:WebsBloqueadas = @()
+function Llenar-Bloqueo {
+    $script:WebsBloqueadas = @(@($Sync.Datos) | Where-Object { $_ })
+    Filtrar-Webs
+}
+# Muestra solo las páginas que contienen lo escrito en "Buscar" (sin hacer falta escribir www. ni .com)
+$script:VistaWeb = ''
+function Filtrar-Webs {
+    $q = $txtBuscarWeb.Text.Trim().ToLower() -replace '^(https?://)?(www\.)?', ''
+    $items = @()
+    if ($script:VistaWeb -eq '') {
+        foreach ($d in $script:WebsBloqueadas) {
+            if ($q -and ([string]$d).ToLower().IndexOf($q) -lt 0) { continue }
+            $items += , @{ T = $d; E = 'Bloqueada'; C = $cAmarillo; M = $false; D = $d }
+        }
+        $listaWebs.Tag.Vacio = 'No hay páginas bloqueadas.'
+        if ($q -and $items.Count -eq 0) { $listaWebs.Tag.Vacio = 'Ninguna página bloqueada contiene "' + $txtBuscarWeb.Text.Trim() + '".' }
+    } else {
+        # categoría recomendada: las que faltan bloquear vienen marcadas
+        $ya = @{}; foreach ($d in $script:WebsBloqueadas) { $ya[[string]$d] = 1 }
+        foreach ($d in $ListasRapidas[$script:VistaWeb]) {
+            if ($q -and ([string]$d).ToLower().IndexOf($q) -lt 0) { continue }
+            if ($ya.ContainsKey($d)) { $items += , @{ T = $d; E = 'Bloqueada'; C = $cAmarillo; M = $false; D = $d } }
+            else { $items += , @{ T = $d; E = 'Sin bloquear'; C = $cTexto2; M = $true; D = $d } }
+        }
+        $listaWebs.Tag.Vacio = 'No hay páginas que coincidan.'
+    }
+    Lista-Poner $listaWebs $items
+}
+function Elegir-VistaWeb([string]$v) {
+    $script:VistaWeb = $v
+    foreach ($b in $botonesCat) { Estilo-Boton $b ([string]$b.Tag -eq $v) }
+    if ($v -eq '') { $btnDesbloquear.Text = 'Desbloquear las marcadas' } else { $btnDesbloquear.Text = 'Bloquear las marcadas' }
+    $btnDesbloquear.Invalidate()
+    Filtrar-Webs
+}
+$txtBuscarWeb.Add_TextChanged({ Filtrar-Webs })
+Estilo-Boton $botonesCat[0] $true
+
+
+# Saca las páginas de cualquier texto pegado: links completos, comas, espacios o una por renglón
+function Separar-Paginas([string]$texto) {
+    $vistas = @{}
+    $r = New-Object System.Collections.ArrayList
+    $patron = '(?i)(?:https?://)?(?:www\.)?((?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,})'
+    foreach ($m in [regex]::Matches($texto, $patron)) {
+        $d = $m.Groups[1].Value.ToLower().TrimEnd('.')
+        if ($d -match '^www\.') { $d = $d.Substring(4) }
+        if ($d -match '\.(exe|zip|rar|jpg|jpeg|png|gif|pdf|txt|mp4|mp3|html?|php)$') { continue }
+        if (-not $vistas.ContainsKey($d)) { $vistas[$d] = 1; [void]$r.Add($d) }
+    }
+    return , $r
+}
+# Junta lo escrito o pegado + las listas marcadas, sin repetir
+function Paginas-ABloquear {
+    $todas = New-Object System.Collections.ArrayList
+    foreach ($d in (Separar-Paginas $txtWeb.Text)) { if (-not $todas.Contains($d)) { [void]$todas.Add($d) } }
+    foreach ($k in @($script:CatsMarcadas.Keys)) { foreach ($d in $ListasRapidas[$k]) { if (-not $todas.Contains($d)) { [void]$todas.Add($d) } } }
+    return , $todas
+}
+function Contar-Detectadas {
+    $n = (Paginas-ABloquear).Count
+    if ($n -eq 0) { $lblDetectadas.Text = '' }
+    elseif ($n -eq 1) { $lblDetectadas.Text = 'Se va a bloquear 1 página. Tocá "Bloquear".' }
+    else { $lblDetectadas.Text = 'Se van a bloquear ' + $n + ' páginas. Tocá "Bloquear" para bloquearlas todas juntas.' }
+}
+$txtWeb.Add_TextChanged({ Contar-Detectadas })
+$btnBloquear.Add_Click({
+    $lista = Paginas-ABloquear
+    if ($lista.Count -eq 0) { Mostrar-Aviso 'Escribí o pegá alguna página. Para bloquear una categoría, tocá Redes, Videos, Apuestas o Adultos.'; return }
+    $txtWeb.Text = ''
+    $script:CatsMarcadas = @{}
+    foreach ($bc in $botonesCat) { Estilo-Boton $bc $false }
+    Contar-Detectadas
+    $null = Iniciar-Tarea $tBloquear @($lista) { Cargar-Bloqueo }
+})
+$btnDesbloquear.Add_Click({
+    if ($script:VistaWeb -ne '') {
+        $ya = @{}; foreach ($d in $script:WebsBloqueadas) { $ya[[string]$d] = 1 }
+        $sel = @(@(Lista-Marcadas $listaWebs) | Where-Object { -not $ya.ContainsKey([string]$_) })
+        if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá páginas que todavía no estén bloqueadas.'; return }
+        $null = Iniciar-Tarea $tBloquear @($sel) { Cargar-Bloqueo }
+        return
+    }
+    $sel = Lista-Marcadas $listaWebs
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá las páginas que quieras desbloquear.'; return }
+    $script:SelWebs = $sel
+    Pedir-Clave ('Para desbloquear ' + $sel.Count + ' páginas hace falta la contraseña.') { $null = Iniciar-Tarea $tDesbloquear $script:SelWebs { Cargar-Bloqueo } }
+})
+$btnTodasWebs.Add_Click({ Lista-MarcarTodas $listaWebs })
+$btnRedReset.Add_Click({
+    Mostrar-Confirmacion ('¿Reiniciar la red de Windows?' + "`n`n" + 'Arregla la mayoría de los problemas de internet. Después hay que reiniciar la PC, y si usabas un VPN puede que tengas que volver a configurarlo.') 'Sí, reiniciar la red' { $null = Iniciar-Tarea $tRedReset }
+})
+
+# --- Concentración ---
+$script:ConcActiva = $false
+$script:ConcFin = $null
+function Llenar-Sitios {
+    $marcadas = @{}
+    foreach ($it in $listaSitios.Tag.Items) { if ($it.M) { $marcadas[$it.D] = 1 } }
+    $items = @()
+    foreach ($s in @($script:Datos.Sitios)) { if ($s) { $items += , @{ T = $s; M = ($marcadas.Count -eq 0 -or $marcadas.ContainsKey($s)); D = $s } } }
+    Lista-Poner $listaSitios $items
+}
+$btnAgregarSitio.Add_Click({
+    $w = ($txtSitio.Text.Trim().ToLower() -replace '^https?://', '' -replace '/.*$', '' -replace '^www\.', '')
+    if ($w -notmatch '^[a-z0-9][a-z0-9\.\-]*\.[a-z]{2,}$') { Mostrar-Aviso 'Escribí una página válida, por ejemplo: twitch.tv'; return }
+    if (-not (@($script:Datos.Sitios) -contains $w)) { $script:Datos.Sitios = @($script:Datos.Sitios) + $w; Guardar-Datos }
+    $txtSitio.Text = ''
+    Llenar-Sitios
+})
+function Conc-Terminada {
+    $script:ConcActiva = $false; $script:ConcFin = $null
+    $lblConc.Text = 'Marcá las páginas que te distraen. Se bloquean y se apagan los avisos de Windows. Termina sola a la hora elegida.'
+    $lblConc.ForeColor = $cTexto2
+}
+$btnConcSi.Add_Click({
+    if ($script:ConcActiva) { Mostrar-Aviso 'Ya hay una concentración activa. Si querés cambiarla, tocá "Terminar ahora".'; return }
+    $sel = Lista-Marcadas $listaSitios
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá al menos una página para bloquear.'; return }
+    $script:MinConc = [int]$segDuracion.Valor
+    $null = Iniciar-Tarea $tConcentrar @{ Sitios = $sel; Minutos = $script:MinConc; CerrarJuegos = ($segCerrarJ.Valor -eq 'si') } {
+        if ($Sync.Conc -and $Sync.Conc.Ok) { $script:ConcActiva = $true; $script:ConcFin = $Sync.Conc.Fin }
+    }
+})
+$btnConcNo.Add_Click({ $null = Iniciar-Tarea $tTerminarConc $null { Conc-Terminada } })
+function Actualizar-Conc {
+    if (-not $script:ConcActiva) { return }
+    if ($script:ConcFin) {
+        $resta = ($script:ConcFin - (Get-Date)).TotalSeconds
+        if ($resta -le 0) { if (-not $Sync.Ocupado) { $null = Iniciar-Tarea $tTerminarConc $null { Conc-Terminada } }; $script:ConcActiva = $false; return }
+        $lblConc.Text = 'Concentración activa  ·  faltan ' + (Formato-Reloj $resta)
+    } else { $lblConc.Text = 'Concentración activa (hasta que la termines)' }
+    $lblConc.ForeColor = $cVerde
+}
+function Revisar-ConcGuardada {
+    $r = [System.IO.Path]::Combine($CarpetaDatos, 'concentracion.json')
+    if (-not (Test-Path -LiteralPath $r)) { return }
+    try {
+        $j = [System.IO.File]::ReadAllText($r) | ConvertFrom-Json
+        $script:ConcActiva = $true
+        if ($j.Fin) { $script:ConcFin = [DateTime]::Parse($j.Fin, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime() } else { $script:ConcFin = $null }
+    } catch {}
+}
+
+# --- Pomodoro ---
+$script:PomoFase = 'listo'; $script:PomoFin = $null; $script:PomoResto = $null
+function Pomo-Reiniciar {
+    $script:PomoFase = 'listo'; $script:PomoFin = $null; $script:PomoResto = $null
+    $lblPomo.Text = ('{0:00}:00' -f [int]$segPomoT.Valor)
+    $lblPomoFase.Text = 'Listo para empezar'
+    $btnPomo.Text = 'Empezar'
+    Pomo-Hoy
+}
+function Pomo-Hoy { $n = [int]$script:Datos.Pomodoros[(Hoy)]; $lblPomoHoy.Text = 'Pomodoros completados hoy: ' + $n }
+function Pomo-Fase([string]$f) {
+    $script:PomoFase = $f
+    if ($f -eq 'trabajo') { $min = [int]$segPomoT.Valor; $lblPomoFase.Text = 'Trabajando: concentrate' } else { $min = [int]$segPomoD.Valor; $lblPomoFase.Text = 'Descanso: levantate y estirá' }
+    $script:PomoFin = (Get-Date).AddMinutes($min)
+    $btnPomo.Text = 'Pausar'
+}
+$btnPomo.Add_Click({
+    if ($script:PomoFase -eq 'listo') { Pomo-Fase 'trabajo'; return }
+    if ($script:PomoFin) { $script:PomoResto = ($script:PomoFin - (Get-Date)); $script:PomoFin = $null; $btnPomo.Text = 'Seguir'; return }
+    if ($script:PomoResto) { $script:PomoFin = (Get-Date) + $script:PomoResto; $script:PomoResto = $null; $btnPomo.Text = 'Pausar' }
+})
+$btnPomoReset.Add_Click({ Pomo-Reiniciar })
+function Actualizar-Pomo {
+    if (-not $script:PomoFin) { return }
+    $resta = ($script:PomoFin - (Get-Date)).TotalSeconds
+    if ($resta -gt 0) { $lblPomo.Text = Formato-Reloj $resta; return }
+    [System.Media.SystemSounds]::Asterisk.Play()
+    if ($script:PomoFase -eq 'trabajo') {
+        $script:Datos.Pomodoros[(Hoy)] = 1 + [int]$script:Datos.Pomodoros[(Hoy)]; Guardar-Datos; Pomo-Hoy
+        Avisar 'Pomodoro terminado' ('Bien hecho. Ahora descansá ' + $segPomoD.Valor + ' minutos.')
+        Pomo-Fase 'descanso'
+    } else {
+        Avisar 'Fin del descanso' 'Volvé a concentrarte.'
+        Pomo-Fase 'trabajo'
+    }
+}
+
+# --- Avisos de Windows ---
+$icono = New-Object System.Windows.Forms.NotifyIcon
+$icono.Icon = [System.Drawing.SystemIcons]::Information
+$icono.Text = 'Optimizador de PC'
+$icono.Visible = $true
+$icono.Add_BalloonTipClicked({ $form.WindowState = 'Normal'; $form.Activate() })
+$icono.Add_DoubleClick({ $form.WindowState = 'Normal'; $form.Activate() })
+function Avisar([string]$titulo, [string]$texto) { $icono.ShowBalloonTip(8000, $titulo, $texto, [System.Windows.Forms.ToolTipIcon]::None) }
+
+# --- Pausas ---
+$script:ProxPausa = @{}
+function Revisar-Pausas {
+    if ([Win32Ayuda]::SegundosInactivo() -gt 300) { foreach ($k in $Pausas.Keys) { $script:ProxPausa[$k] = (Get-Date).AddMinutes($Pausas[$k].Min) }; return }
+    foreach ($k in $Pausas.Keys) {
+        if (-not $script:Datos.Pausas[$k]) { continue }
+        if (-not $script:ProxPausa[$k]) { $script:ProxPausa[$k] = (Get-Date).AddMinutes($Pausas[$k].Min); continue }
+        if ((Get-Date) -ge $script:ProxPausa[$k]) {
+            Avisar $Pausas[$k].T $Pausas[$k].Msj
+            $script:ProxPausa[$k] = (Get-Date).AddMinutes($Pausas[$k].Min)
+            break
+        }
+    }
+}
+
+# --- Hábitos ---
+$script:BorrarHab = $false
+function Racha($h) {
+    $dias = @{}; foreach ($d in $h.Dias) { $dias[[string]$d] = 1 }
+    $n = 0; $f = Get-Date
+    if (-not $dias.ContainsKey($f.ToString('yyyy-MM-dd'))) { $f = $f.AddDays(-1) }
+    while ($dias.ContainsKey($f.ToString('yyyy-MM-dd'))) { $n++; $f = $f.AddDays(-1) }
+    return $n
+}
+function Llenar-Habitos {
+    $items = @()
+    foreach ($h in $script:Datos.Habitos) {
+        $hecho = (@($h.Dias) -contains (Hoy))
+        $r = Racha $h
+        if ($script:BorrarHab) { $items += , @{ T = ([string]$h.E + '   ' + $h.N); E = 'Tocá para marcar y borrar'; C = $cRojo; M = $false; D = $h } }
+        else {
+            $e = 'Racha: ' + $r + ' días'; $c = $cTexto2
+            if ($r -ge 3) { $c = $cAmarillo }; if ($r -ge 7) { $c = $cVerde }
+            if ($hecho) { $e = 'Hecho hoy  ·  ' + $e }
+            $items += , @{ T = ([string]$h.E + '   ' + $h.N); E = $e; C = $c; M = $hecho; D = $h }
+        }
+    }
+    Lista-Poner $listaHab $items
+}
+$listaHab.Tag.AlCambiar = {
+    param($it)
+    if ($script:BorrarHab) { return }
+    $h = $it.D
+    $hoy = Hoy
+    if ($it.M) { if (-not ($h.Dias -contains $hoy)) { [void]$h.Dias.Add($hoy) } } else { $h.Dias.Remove($hoy) }
+    Guardar-Datos
+    Llenar-Habitos
+}
+$btnAgregarHab.Add_Click({
+    $n = $txtHab.Text.Trim()
+    if (-not $n) { Mostrar-Aviso 'Escribí el hábito, por ejemplo: "Leer 10 páginas".'; return }
+    [void]$script:Datos.Habitos.Add(@{ N = $n; E = $script:EmojiHab; Dias = (New-Object System.Collections.ArrayList); Creado = (Hoy) })
+    Guardar-Datos
+    $txtHab.Text = ''
+    Llenar-Habitos
+})
+$btnHabEditar.Add_Click({
+    if (-not $script:BorrarHab) {
+        if ($script:Datos.Habitos.Count -eq 0) { Mostrar-Aviso 'Todavía no hay hábitos.'; return }
+        $script:BorrarHab = $true; $btnHabEditar.Text = 'Listo'; $btnHabSemana.Text = 'Borrar los marcados'; Estilo-Boton $btnHabSemana $false $cRojo
+    } else {
+        $script:BorrarHab = $false; $btnHabEditar.Text = 'Borrar hábitos'; $btnHabSemana.Text = 'Resumen de la semana'; Estilo-Boton $btnHabSemana $false
+    }
+    Llenar-Habitos
+})
+$btnHabSemana.Add_Click({
+    if ($script:BorrarHab) {
+        $sel = Lista-Marcadas $listaHab
+        if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá los hábitos que quieras borrar.'; return }
+        $script:SelHab = $sel
+        Mostrar-Confirmacion ('Se van a borrar ' + $sel.Count + ' hábitos con todo su historial.' + "`n`n" + 'Esto no se puede deshacer.') 'Sí, borrar' {
+            foreach ($h in $script:SelHab) { $script:Datos.Habitos.Remove($h) }
+            Guardar-Datos; Llenar-Habitos
+        }
+        return
+    }
+    $txt = 'Últimos 7 días:' + "`n`n"
+    foreach ($h in $script:Datos.Habitos) {
+        $n = 0; for ($i = 0; $i -lt 7; $i++) { if (@($h.Dias) -contains (Get-Date).AddDays(-$i).ToString('yyyy-MM-dd')) { $n++ } }
+        $txt += [string]$h.N + ':  ' + $n + ' de 7 días' + "`n"
+    }
+    if ($script:Datos.Habitos.Count -eq 0) { $txt = 'Todavía no hay hábitos.' }
+    Mostrar-Aviso $txt
+})
+
+# Selector de dibujitos para el hábito (sin escribir: se elige de una grilla)
+$Emojis = @('💧', '🏃', '📚', '🧘', '💪', '🥗', '😴', '🦷', '🚭', '🎯', '✍', '🎸', '🧠', '🌞', '🚶', '💊', '🧹', '💻', '🙏', '🌿', '📵', '🛏', '☕', '🎮', '💰', '📝', '🎨', '🍎')
+$capaEmoji = New-Object System.Windows.Forms.Panel
+$capaEmoji.BackColor = $cLogFondo; $capaEmoji.Visible = $false
+$cardEmoji = New-Object System.Windows.Forms.Panel
+$cardEmoji.Size = New-Object System.Drawing.Size(420, 330)
+$cardEmoji.BackColor = $cPanel
+Doble-Buffer $cardEmoji
+$cardEmoji.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
+$capaEmoji.Controls.Add($cardEmoji)
+$cardEmoji.Controls.Add((New-Texto 'Elegí un dibujito' 24 18 300 28 $fSub $cTexto))
+$i = 0
+foreach ($em in $Emojis) {
+    $b = New-Boton $em 48 44
+    $b.Font = New-Object System.Drawing.Font('Segoe UI Emoji', 15)
+    $b.Location = New-Object System.Drawing.Point((24 + ($i % 7) * 54), (58 + [Math]::Floor($i / 7) * 52))
+    $b.Tag = $em
+    $b.Add_Click({ $script:EmojiHab = $this.Tag; $btnEmoji.Text = $this.Tag; $capaEmoji.Visible = $false })
+    $cardEmoji.Controls.Add($b)
+    $i++
+}
+$form.Controls.Add($capaEmoji)
+$btnEmoji.Add_Click({
+    $capaEmoji.Location = New-Object System.Drawing.Point(0, 0); $capaEmoji.Size = $form.ClientSize
+    $cardEmoji.Left = [int](($capaEmoji.Width - $cardEmoji.Width) / 2); $cardEmoji.Top = [int](($capaEmoji.Height - $cardEmoji.Height) / 2)
+    $capaEmoji.Visible = $true; $capaEmoji.BringToFront()
+})
+$form.Add_KeyDown({ param($s, $e) if ($capaEmoji.Visible -and $e.KeyCode -eq 'Escape') { $capaEmoji.Visible = $false } })
+
+# --- Uso de la PC ---
+$script:DescProc = @{}
+$script:UsoSinGuardar = 0
+function Contar-Uso {
+    if ([Win32Ayuda]::SegundosInactivo() -gt 120) { return }
+    $h = [Win32Ayuda]::GetForegroundWindow()
+    if ($h -eq [IntPtr]::Zero) { return }
+    $procId = [uint32]0
+    [void][Win32Ayuda]::GetWindowThreadProcessId($h, [ref]$procId)
+    try { $p = Get-Process -Id $procId -ErrorAction Stop } catch { return }
+    $n = $p.ProcessName
+    if (-not $script:DescProc.ContainsKey($n)) { $desc = ''; try { $desc = $p.Description } catch {}; if (-not $desc) { $desc = $n }; $script:DescProc[$n] = $desc }
+    $nom = $script:DescProc[$n]
+    if ($n -eq 'explorer') { $nom = 'Escritorio y carpetas' }
+    $hoy = Hoy
+    if (-not $script:Datos.Uso.ContainsKey($hoy)) { $script:Datos.Uso[$hoy] = @{} }
+    $script:Datos.Uso[$hoy][$nom] = 5 + [int]$script:Datos.Uso[$hoy][$nom]
+    $script:UsoSinGuardar++
+    if ($script:UsoSinGuardar -ge 12) { $script:UsoSinGuardar = 0; Guardar-Datos }
+}
+function Llenar-Uso {
+    $dias = @()
+    switch ($segUso.Valor) { '1' { $dias = @((Get-Date).AddDays(-1).ToString('yyyy-MM-dd')) } '7' { for ($i = 0; $i -lt 7; $i++) { $dias += (Get-Date).AddDays(-$i).ToString('yyyy-MM-dd') } } default { $dias = @((Hoy)) } }
+    $suma = @{}; [double]$tot = 0
+    foreach ($d in $dias) { if ($script:Datos.Uso.ContainsKey($d)) { foreach ($k in $script:Datos.Uso[$d].Keys) { $suma[$k] = [double]$suma[$k] + [double]$script:Datos.Uso[$d][$k]; $tot += [double]$script:Datos.Uso[$d][$k] } } }
+    $items = @()
+    foreach ($e in ($suma.GetEnumerator() | Sort-Object Value -Descending)) {
+        $pct = 0; if ($tot -gt 0) { $pct = [int](100 * $e.Value / $tot) }
+        $items += , @{ T = ($e.Key + '   ·   ' + $pct + '%'); E = (Formato-Duracion $e.Value); C = $cAcentoSuave }
+    }
+    Lista-Poner $listaUso $items
+    $txt = @{ '0' = 'Hoy'; '1' = 'Ayer'; '7' = 'Últimos 7 días' }[[string]$segUso.Valor]
+    if ($tot -gt 0) { $lblUsoTotal.Text = $txt + ': ' + (Formato-Duracion $tot) + ' frente a la PC' } else { $lblUsoTotal.Text = $txt + ': sin datos todavía' }
+}
+
+# --- Diario ---
+$script:DiaVisto = Get-Date
+$script:CargandoDia = $false
+function Mostrar-Dia {
+    $script:CargandoDia = $true
+    $k = $script:DiaVisto.ToString('yyyy-MM-dd')
+    $cult = [System.Globalization.CultureInfo]::GetCultureInfo('es-AR')
+    if ($k -eq (Hoy)) { $lblDia.Text = 'Hoy' } else { $lblDia.Text = $script:DiaVisto.ToString('dddd d \de MMMM', $cult) }
+    $e = $script:Datos.Diario[$k]
+    if ($e) { $txtDiario.Text = [string]$e.T; Segmentos-Marcar $segAnimo ([string]$e.A) } else { $txtDiario.Text = ''; Segmentos-Marcar $segAnimo $null }
+    $btnDiaSig.Visible = ($k -ne (Hoy))
+    $script:CargandoDia = $false
+}
+function Guardar-Dia {
+    if ($script:CargandoDia) { return }
+    $k = $script:DiaVisto.ToString('yyyy-MM-dd')
+    if (-not $txtDiario.Text.Trim() -and -not $segAnimo.Valor) { if ($script:Datos.Diario.ContainsKey($k)) { $script:Datos.Diario.Remove($k) } }
+    else { $script:Datos.Diario[$k] = @{ T = $txtDiario.Text; A = [string]$segAnimo.Valor } }
+    Guardar-Datos
+}
+$script:DiarioCambio = $false
+$txtDiario.Add_TextChanged({ if (-not $script:CargandoDia) { $script:DiarioCambio = $true } })
+$txtDiario.Add_Leave({ if ($script:DiarioCambio) { $script:DiarioCambio = $false; Guardar-Dia } })
+$btnDiaAnt.Add_Click({ if ($script:DiarioCambio) { $script:DiarioCambio = $false; Guardar-Dia }; $script:DiaVisto = $script:DiaVisto.AddDays(-1); Mostrar-Dia })
+$btnDiaSig.Add_Click({ if ($script:DiarioCambio) { $script:DiarioCambio = $false; Guardar-Dia }; $script:DiaVisto = $script:DiaVisto.AddDays(1); Mostrar-Dia })
+
+# --- Herramientas ---
+$btnReparar.Add_Click({
+    Mostrar-Confirmacion ('¿Revisar y reparar Windows?' + "`n`n" + 'Tarda entre 10 y 30 minutos. Podés seguir usando la PC mientras tanto, pero no la apagues.') 'Sí, reparar' { $null = Iniciar-Tarea $tReparar }
+})
+function Cargar-Prog { $null = Iniciar-Tarea $tProgramas $null { Llenar-Prog } }
+function Llenar-Prog {
+    $items = @(); $pes = 0; $vie = 0
+    foreach ($p in @($Sync.Datos)) {
+        if (-not $p) { continue }
+        $g = ''; $g2 = $null
+        if ($p.B -ge 1GB) { $g = 'pesado'; $pes++ }
+        if ($p.F -and $p.F -lt (Get-Date).AddYears(-1)) { $g2 = 'viejo'; $vie++ }
+        $txt = $p.N; if ($p.Pub) { $txt += '   ·   ' + $p.Pub }
+        $e = ''; if ($p.B -gt 0) { $e = Tamano $p.B }
+        $items += , @{ T = $txt; E = $e; C = $(if ($p.B -ge 1GB) { $cAmarillo } else { $cTexto2 }); G = $g; G2 = $g2; M = $false; D = $p }
+    }
+    Lista-Poner $aProg.Lista $items
+    Segmentos-Textos $aProg.Filtro @{ '' = ('Todos (' + $items.Count + ')'); 'pesado' = ('Pesados +1 GB (' + $pes + ')'); 'viejo' = ('Instalados hace +1 año (' + $vie + ')') }
+}
+$aProg.Actualizar.Add_Click({ Cargar-Prog })
+$aProg.Si.Add_Click({
+    $sel = Lista-Marcadas $aProg.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá los programas que quieras desinstalar.'; return }
+    $script:SelProg = $sel
+    Mostrar-Confirmacion ('Se van a abrir los desinstaladores de ' + $sel.Count + ' programas, uno por uno.' + "`n`n" + 'Seguí los pasos de cada uno. Si es un juego, se pueden borrar sus partidas guardadas.') 'Empezar' { $null = Iniciar-Tarea $tDesinstalar $script:SelProg { Cargar-Prog } }
+})
+$aProg.No.Add_Click({ Start-Process 'ms-settings:appsfeatures' })
+$aAct.Actualizar.Add_Click({ $null = Iniciar-Tarea $tBuscarAct $null { Llenar-Act } })
+function Llenar-Act {
+    if ($Sync.Datos -is [hashtable] -and $Sync.Datos.SinWinget) { $aAct.Lista.Tag.Vacio = 'Falta "Instalador de aplicación" de Microsoft. Buscalo gratis en la Microsoft Store y volvé a intentar.'; Lista-Poner $aAct.Lista @(); return }
+    $items = @()
+    foreach ($a in @($Sync.Datos)) { if ($a) { $items += , @{ T = ($a.N + '   ·   tenés ' + $a.V); E = ('Nueva: ' + $a.D); C = $cVerde; M = $false; D = $a } } }
+    if ($items.Count -eq 0) { $aAct.Lista.Tag.Vacio = '¡Todo al día! No hay actualizaciones.' }
+    Lista-Poner $aAct.Lista $items
+}
+$aAct.Si.Add_Click({
+    $sel = Lista-Marcadas $aAct.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá los programas que quieras actualizar.'; return }
+    $null = Iniciar-Tarea $tActualizar $sel { $null = Iniciar-Tarea $tBuscarAct $null { Llenar-Act } }
+})
+$aAct.No.Add_Click({
+    if ($aAct.Lista.Tag.Items.Count -eq 0) { Mostrar-Aviso 'Primero tocá "Actualizar lista".'; return }
+    foreach ($it in $aAct.Lista.Tag.Items) { $it.M = $true }
+    $null = Iniciar-Tarea $tActualizar (Lista-Marcadas $aAct.Lista) { $null = Iniciar-Tarea $tBuscarAct $null { Llenar-Act } }
+})
+
+# --- Inicio ---
+$btnCompleta.Add_Click({ $null = Iniciar-Tarea $tCompleta })
+$btnReiniciarPC.Add_Click({
+    Mostrar-Confirmacion ('¿Reiniciar la PC ahora?' + "`n`n" + 'Guardá lo que tengas abierto antes. Se reinicia en 10 segundos.') 'Sí, reiniciar' { Start-Process shutdown.exe -ArgumentList '/r /t 10' }
+})
+$AccionVolver = {
+    if ((Hay-Clave) -and ((Es-DnsFamiliar) -or $Sync.EstadoVivo.doh)) { Pedir-Clave 'Volver todo como estaba también quita los bloqueos protegidos. Hace falta la contraseña.' { $null = Iniciar-Tarea $tRestaurarTodo $null { Conc-Terminada } }; return }
+    Mostrar-Confirmacion ('¿Volver todo como estaba?' + "`n`n" + 'Se deshacen todos los cambios de "Cambios activos". Las páginas que bloqueaste a mano se quitan desde Internet > Bloquear webs.') 'Sí, volver' { $null = Iniciar-Tarea $tRestaurarTodo $null { Conc-Terminada } }
+}
+$btnVolver.Add_Click($AccionVolver)
+$btnVolver2.Add_Click($AccionVolver)
+$btnDeshacer.Add_Click({
+    $sel = Lista-Marcadas $listaCambios
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá en la lista lo que quieras deshacer.'; return }
+    $script:ClavesDes = @($sel | ForEach-Object { $_.K })
+    $hacer = { $null = Iniciar-Tarea $tDeshacer $script:ClavesDes { if ($script:ClavesDes -contains 'conc') { Conc-Terminada } } }
+    if ($script:ClavesDes -contains 'bloqueo' -or $script:ClavesDes -contains 'doh' -or ($script:ClavesDes -contains 'dns' -and (Es-DnsFamiliar))) { Pedir-Clave 'Entre lo marcado hay bloqueos protegidos. Hace falta la contraseña.' $hacer } else { & $hacer }
+})
+$btnActualizar.Add_Click({ Iniciar-Refresco })
+$btnCopiar.Add_Click({
+    $txt = ($txtLog.Tag.Items | ForEach-Object { $_.T }) -join "`r`n"
+    if ($txt) { [System.Windows.Forms.Clipboard]::SetText($txt); $btnCopiar.Text = '¡Copiado!' }
+})
+
+# ==========================================================
+#   Contraseña para quitar bloqueos
+# ==========================================================
+function Hash-Clave([string]$sal, [string]$clave) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $b = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($sal + '|' + $clave))
+    return [BitConverter]::ToString($b).Replace('-', '')
+}
+function Hay-Clave { return ($script:Datos.Clave -and $script:Datos.Clave.Hash) }
+
+$capaClave = New-Object System.Windows.Forms.Panel
+$capaClave.BackColor = $cLogFondo; $capaClave.Visible = $false
+$cardClave = New-Object System.Windows.Forms.Panel
+$cardClave.Size = New-Object System.Drawing.Size(460, 330)
+$cardClave.BackColor = $cPanel
+Doble-Buffer $cardClave
+$cardClave.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
+$capaClave.Controls.Add($cardClave)
+$lblClaveTit = New-Texto '' 28 22 404 28 $fSub $cTexto
+$cardClave.Controls.Add($lblClaveTit)
+$lblClaveTxt = New-Texto '' 28 54 404 44 $fDesc $cTexto2
+$cardClave.Controls.Add($lblClaveTxt)
+$lblClave1 = New-Texto 'Contraseña' 28 104 404 20 $fNegrita $cTexto
+$cardClave.Controls.Add($lblClave1)
+$txtClave1 = New-Object System.Windows.Forms.TextBox
+$txtClave1.UseSystemPasswordChar = $true
+$txtClave1.BackColor = $cPanel2; $txtClave1.ForeColor = $cTexto; $txtClave1.BorderStyle = 'FixedSingle'
+$txtClave1.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+$txtClave1.Location = New-Object System.Drawing.Point(28, 126); $txtClave1.Width = 404
+$cardClave.Controls.Add($txtClave1)
+$lblClave2 = New-Texto 'Repetila' 28 164 404 20 $fNegrita $cTexto
+$cardClave.Controls.Add($lblClave2)
+$txtClave2 = New-Object System.Windows.Forms.TextBox
+$txtClave2.UseSystemPasswordChar = $true
+$txtClave2.BackColor = $cPanel2; $txtClave2.ForeColor = $cTexto; $txtClave2.BorderStyle = 'FixedSingle'
+$txtClave2.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+$txtClave2.Location = New-Object System.Drawing.Point(28, 186); $txtClave2.Width = 404
+$cardClave.Controls.Add($txtClave2)
+$lblClaveErr = New-Texto '' 28 222 404 22 $fNegrita $cRojo
+$cardClave.Controls.Add($lblClaveErr)
+$btnClaveNo = New-Boton 'Cancelar' 196 44
+$btnClaveNo.Location = New-Object System.Drawing.Point(28, 256)
+$cardClave.Controls.Add($btnClaveNo)
+$btnClaveSi = New-Boton 'Aceptar' 196 44 $true
+$btnClaveSi.Location = New-Object System.Drawing.Point(236, 256)
+$cardClave.Controls.Add($btnClaveSi)
+$btnClaveQuitar = New-Boton 'Quitar la contraseña' 404 34
+$btnClaveQuitar.Location = New-Object System.Drawing.Point(28, 306)
+$cardClave.Controls.Add($btnClaveQuitar)
+$form.Controls.Add($capaClave)
+$script:ModoClave = ''
+$script:AlAcertar = $null
+
+function Mostrar-CapaClave([string]$modo) {
+    $script:ModoClave = $modo
+    $txtClave1.Text = ''; $txtClave2.Text = ''; $lblClaveErr.Text = ''
+    $doble = ($modo -eq 'crear')
+    $lblClave2.Visible = $doble; $txtClave2.Visible = $doble
+    $btnClaveQuitar.Visible = ($modo -eq 'crear' -and (Hay-Clave))
+    if ($doble) { $lblClaveErr.Top = 222; $btnClaveNo.Top = 256; $btnClaveSi.Top = 256 } else { $lblClaveErr.Top = 162; $btnClaveNo.Top = 196; $btnClaveSi.Top = 196 }
+    $cardClave.Height = $btnClaveSi.Bottom + 26
+    if ($btnClaveQuitar.Visible) { $btnClaveQuitar.Top = $btnClaveSi.Bottom + 10; $cardClave.Height = $btnClaveQuitar.Bottom + 22 }
+    $capaClave.Location = New-Object System.Drawing.Point(0, 0); $capaClave.Size = $form.ClientSize
+    $cardClave.Left = [int](($capaClave.Width - $cardClave.Width) / 2); $cardClave.Top = [int](($capaClave.Height - $cardClave.Height) / 2)
+    $capaClave.Visible = $true; $capaClave.BringToFront()
+    [void]$txtClave1.Focus()
+}
+# Pide la contraseña antes de hacer algo protegido (si no hay contraseña, lo hace directo)
+function Pedir-Clave([string]$motivo, [scriptblock]$alAcertar) {
+    if (-not (Hay-Clave)) { & $alAcertar; return }
+    $script:AlAcertar = $alAcertar
+    $lblClaveTit.Text = 'Escribí la contraseña'
+    $lblClaveTxt.Text = $motivo
+    Mostrar-CapaClave 'pedir'
+}
+function Crear-Clave {
+    $lblClaveTit.Text = 'Elegí una contraseña'
+    $lblClaveTxt.Text = 'Se va a pedir cada vez que quieras desbloquear una página. Si la olvidás, no se puede recuperar desde el programa.'
+    Mostrar-CapaClave 'crear'
+}
+$btnClaveNo.Add_Click({ $capaClave.Visible = $false; $script:AlAcertar = $null })
+$btnClaveSi.Add_Click({
+    if ($script:ModoClave -eq 'pedir') {
+        $c = $script:Datos.Clave
+        if ((Hash-Clave $c.Sal $txtClave1.Text) -eq $c.Hash) {
+            $capaClave.Visible = $false
+            $acc = $script:AlAcertar; $script:AlAcertar = $null
+            if ($acc) { & $acc }
+        } else { $lblClaveErr.Text = 'Contraseña incorrecta.'; $txtClave1.Text = ''; [void]$txtClave1.Focus() }
+    } else {
+        if ($txtClave1.Text.Length -lt 4) { $lblClaveErr.Text = 'Tiene que tener al menos 4 caracteres.'; return }
+        if ($txtClave1.Text -ne $txtClave2.Text) { $lblClaveErr.Text = 'Las dos no son iguales.'; return }
+        $sal = [guid]::NewGuid().ToString('N')
+        $script:Datos.Clave = @{ Sal = $sal; Hash = (Hash-Clave $sal $txtClave1.Text) }
+        Guardar-Datos
+        $capaClave.Visible = $false
+        Mostrar-EstadoClave
+        # Que los navegadores no puedan saltearse el bloqueo
+        $null = Iniciar-Tarea $tToggle @{ K = 'doh'; On = $true }
+    }
+})
+$btnClaveQuitar.Add_Click({
+    $script:Datos.Clave = $null
+    Guardar-Datos
+    $capaClave.Visible = $false
+    Mostrar-EstadoClave
+    $null = Iniciar-Tarea $tToggle @{ K = 'doh'; On = $false }
+})
+foreach ($t in @($txtClave1, $txtClave2)) { $t.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'Enter') { $e.SuppressKeyPress = $true; $btnClaveSi.Focus(); [void]$btnClaveSi.GetType().GetMethod('OnClick', [System.Reflection.BindingFlags]'NonPublic,Instance').Invoke($btnClaveSi, @([EventArgs]::Empty)) } }) }
+$form.Add_KeyDown({ param($s, $e) if ($capaClave.Visible -and $e.KeyCode -eq 'Escape') { $capaClave.Visible = $false } })
+function Mostrar-EstadoClave {
+    if (Hay-Clave) { $lblClave.Text = 'Protegido con contraseña'; $lblClave.ForeColor = $cVerde; $btnClave.Text = 'Cambiar o quitar contraseña' }
+    else { $lblClave.Text = 'Sin contraseña: cualquiera puede desbloquear.'; $lblClave.ForeColor = $cAmarillo; $btnClave.Text = 'Poner contraseña' }
+}
+$btnClave.Add_Click({
+    if (Hay-Clave) { Pedir-Clave 'Para cambiar o quitar la contraseña, primero escribí la actual.' { Crear-Clave } } else { Crear-Clave }
+})
+function Es-DnsFamiliar { return ([string]$Sync.EstadoVivo.DNS -like '94.140.14.15*') }
+
+# ==========================================================
+#   Opciones nuevas
+# ==========================================================
+# --- Liberar memoria ---
+$aProc.No.Add_Click({ $null = Iniciar-Tarea $tLiberarMemoria $null { Cargar-Proc } })
+
+# --- Servicios ---
+function Cargar-Serv { $null = Iniciar-Tarea $tServicios $null { Llenar-Serv } }
+function Llenar-Serv {
+    $items = @(); $ap = 0
+    foreach ($s in @($Sync.Datos)) {
+        if (-not $s) { continue }
+        $txt = $s.T + '   ·   ' + $s.D
+        if ($s.Ojo) { $txt += '   ·   OJO: ' + $s.Ojo }
+        if ($s.Apagado) { $e = 'Apagado'; $c = $cVerde; $g = 'off'; $ap++ } else { $e = 'Encendido'; $c = $cTexto2; $g = 'on' }
+        $items += , @{ T = $txt; E = $e; C = $c; G = $g; M = $false; D = $s }
+    }
+    Lista-Poner $aServ.Lista $items
+    Segmentos-Textos $aServ.Filtro @{ '' = ('Todos (' + $items.Count + ')'); 'on' = ('Encendidos (' + ($items.Count - $ap) + ')'); 'off' = ('Apagados (' + $ap + ')') }
+}
+$aServ.Actualizar.Add_Click({ Cargar-Serv })
+$aServ.Si.Add_Click({
+    $sel = Lista-Marcadas $aServ.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá los servicios que quieras apagar.'; return }
+    $script:SelServ = $sel
+    $ojos = @($sel | Where-Object { $_.Ojo } | ForEach-Object { '- ' + $_.T + ': ' + $_.Ojo })
+    $txt = 'Se van a apagar ' + $sel.Count + ' servicios. Se pueden volver a encender cuando quieras.'
+    if ($ojos.Count -gt 0) { $txt += "`n`nAtención:`n" + ($ojos -join "`n") }
+    Mostrar-Confirmacion $txt 'Sí, apagar' { $null = Iniciar-Tarea $tServiciosCambiar @{ Items = $script:SelServ; On = $false } { Cargar-Serv } }
+})
+$aServ.No.Add_Click({
+    $sel = Lista-Marcadas $aServ.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá los servicios que quieras volver a encender.'; return }
+    $null = Iniciar-Tarea $tServiciosCambiar @{ Items = $sel; On = $true } { Cargar-Serv }
+})
+
+# --- Prueba de rendimiento ---
+function Llenar-Pruebas {
+    $items = @()
+    for ($i = $script:Datos.Pruebas.Count - 1; $i -ge 0; $i--) {
+        $p = $script:Datos.Pruebas[$i]
+        $f = ''; try { $f = ([DateTime]::Parse([string]$p.Fecha, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)).ToLocalTime().ToString('dd/MM/yyyy HH:mm') } catch {}
+        $c = $cRojo; if ([int]$p.Total -ge 50) { $c = $cAmarillo }; if ([int]$p.Total -ge 75) { $c = $cVerde }
+        $items += , @{ T = ($f + '   ·   procesador ' + $p.Cpu + ', disco ' + $p.Disco + ', memoria ' + $p.Mem); E = ([string]$p.Total + ' puntos'); C = $c }
+    }
+    Lista-Poner $listaPruebas $items
+}
+$btnPruebaPC.Add_Click({
+    $lblPuntaje.Text = '...'
+    $null = Iniciar-Tarea $tPruebaPC $null {
+        $r = $Sync.Datos
+        if ($r -and $r.Prueba) {
+            $lblPuntaje.Text = [string]$r.Total
+            $lblPunDet.Text = "Procesador: " + $r.Cpu + " puntos`nDisco: " + $r.Disco + " puntos`nMemoria libre: " + $r.Mem + " puntos"
+            [void]$script:Datos.Pruebas.Add(@{ Fecha = (Get-Date).ToString('o'); Total = $r.Total; Cpu = $r.Cpu; Disco = $r.Disco; Mem = $r.Mem })
+            Guardar-Datos; Llenar-Pruebas
+        }
+    }
+})
+
+# --- Duplicados ---
+function Cargar-Dup { $null = Iniciar-Tarea $tDuplicados $null { Llenar-Dup } }
+function Llenar-Dup {
+    $items = @(); $cop = 0
+    foreach ($a in @($Sync.Datos)) {
+        if (-not $a) { continue }
+        $txt = [System.IO.Path]::GetFileName($a.R) + '   ·   ' + [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($a.R)) + '   ·   grupo ' + $a.Gr
+        if ($a.Orig) { $items += , @{ T = $txt; E = ('Original · ' + (Tamano $a.B)); C = $cVerde; G = 'orig'; M = $false; D = $a } }
+        else { $items += , @{ T = $txt; E = ('Copia · ' + (Tamano $a.B)); C = $cAmarillo; G = 'copia'; M = $true; D = $a }; $cop++ }
+    }
+    $aDup.Lista.Tag.Vacio = 'No hay archivos repetidos. ¡Bien!'
+    Lista-Poner $aDup.Lista $items
+    Segmentos-Textos $aDup.Filtro @{ '' = ('Todos (' + $items.Count + ')'); 'copia' = ('Solo copias (' + $cop + ')') }
+}
+$aDup.Actualizar.Add_Click({ Cargar-Dup })
+$aDup.Si.Add_Click({
+    $sel = Lista-Marcadas $aDup.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá los archivos que quieras mandar a la papelera.'; return }
+    $script:SelDup = $sel
+    [double]$t = 0; foreach ($x in $sel) { $t += $x.B }
+    Mostrar-Confirmacion ('Se van a mandar ' + $sel.Count + ' archivos (' + (Tamano $t) + ') a la papelera.' + "`n`n" + 'Si te arrepentís, los recuperás desde la papelera.') 'Sí, a la papelera' { $null = Iniciar-Tarea $tPapeleraArchivos $script:SelDup { Cargar-Dup } }
+})
+$aDup.No.Add_Click({
+    $sel = Lista-Marcadas $aDup.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá un archivo para ver dónde está.'; return }
+    Start-Process explorer.exe -ArgumentList ('/select,"' + $sel[0].R + '"')
+})
+
+# --- Qué ocupa el disco ---
+$script:RutaOcupa = 'C:\'
+function Medir-Ruta([string]$r) {
+    $script:RutaOcupa = $r
+    $lblRuta.Text = $r
+    $null = Iniciar-Tarea $tQueOcupa $r { Llenar-Ocupa }
+}
+function Llenar-Ocupa {
+    $d = $Sync.Datos
+    if (-not $d) { return }
+    [double]$tot = 0; foreach ($x in $d.Lista) { $tot += $x.B }
+    $items = @()
+    foreach ($x in $d.Lista) {
+        $pct = 0; if ($tot -gt 0) { $pct = [Math]::Round(100 * $x.B / $tot) }
+        $nom = $x.N; if ($x.Dir) { $nom = '[carpeta]  ' + $nom }
+        $c = $cTexto2; if ($pct -ge 20) { $c = $cAmarillo }; if ($pct -ge 40) { $c = $cRojo }
+        $items += , @{ T = ($nom + '   ·   ' + $pct + '%'); E = (Tamano $x.B); C = $c; D = $x }
+    }
+    Lista-Poner $listaOcupa $items
+}
+$btnMedir.Add_Click({ Medir-Ruta $script:RutaOcupa })
+$btnSubir.Add_Click({
+    $p = [System.IO.Path]::GetDirectoryName($script:RutaOcupa.TrimEnd('\'))
+    if ($p) { if ($p.Length -eq 2) { $p += '\' }; Medir-Ruta $p }
+})
+$listaOcupa.Tag.AlTocar = { param($it) if ($it.D.Dir) { Medir-Ruta $it.D.R } else { Start-Process explorer.exe -ArgumentList ('/select,"' + $it.D.R + '"') } }
+
+# --- Restos de programas ---
+function Cargar-Restos { $null = Iniciar-Tarea $tRestos $null { Llenar-Restos } }
+function Llenar-Restos {
+    $items = @()
+    foreach ($a in @($Sync.Datos)) { if ($a) { $items += , @{ T = ($a.N + '   ·   ' + [System.IO.Path]::GetDirectoryName($a.R) + '   ·   sin uso desde ' + $a.F.ToString('MM/yyyy')); E = (Tamano $a.B); C = $cAmarillo; M = $false; D = $a } } }
+    $aRestos.Lista.Tag.Vacio = 'No se encontraron restos de programas. ¡Bien!'
+    Lista-Poner $aRestos.Lista $items
+}
+$aRestos.Actualizar.Add_Click({ Cargar-Restos })
+$aRestos.Si.Add_Click({
+    $sel = Lista-Marcadas $aRestos.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá las carpetas que quieras mandar a la papelera.'; return }
+    $script:SelRestos = $sel
+    Mostrar-Confirmacion ('Se van a mandar ' + $sel.Count + ' carpetas a la papelera.' + "`n`n" + 'Revisá que no sean de un juego o programa que todavía usás. Si algo deja de andar, recuperalas desde la papelera.') 'Sí, a la papelera' { $null = Iniciar-Tarea $tPapeleraCarpetas $script:SelRestos { Cargar-Restos } }
+})
+$aRestos.No.Add_Click({
+    $sel = Lista-Marcadas $aRestos.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá una carpeta para abrirla.'; return }
+    Start-Process explorer.exe -ArgumentList ('"' + $sel[0].R + '"')
+})
+
+# --- Drivers de video ---
+$btnDrivers.Add_Click({
+    $null = Iniciar-Tarea $tDriversGPU $null {
+        $l = @($Sync.Datos.Links)
+        if ($l.Count -gt 0) {
+            $script:LinksGPU = $l
+            Mostrar-Confirmacion ('¿Abrir la página oficial para bajar los drivers más nuevos?' + "`n`n" + 'Ahí elegís tu modelo (o se detecta solo) y los instalás como cualquier programa.') 'Abrir la página' { foreach ($x in $script:LinksGPU) { Start-Process $x } }
+        }
+    }
+})
+
+# --- Mi red ---
+$btnMiRed.Add_Click({
+    $null = Iniciar-Tarea $tMiRed $null {
+        $items = @()
+        foreach ($a in @($Sync.Datos)) {
+            if (-not $a) { continue }
+            $nom = $a.Nom; if (-not $nom) { $nom = 'Sin nombre' }
+            $txt = $nom + '   ·   ' + $a.Ip; if ($a.Mac) { $txt += '   ·   ' + $a.Mac }
+            $c = $cTexto2; if ($a.Tipo -like 'Esta PC*') { $c = $cVerde } elseif ($a.Tipo -like 'Router*') { $c = $cAcentoSuave }
+            $items += , @{ T = $txt; E = $a.Tipo; C = $c }
+        }
+        Lista-Poner $listaRed $items
+    }
+})
+
+# --- Mis juegos (buscar solos) ---
+$aJuegos.Si.Add_Click({
+    $null = Iniciar-Tarea $tDetectarJuegos $null {
+        $nuevos = @()
+        foreach ($f in @($Sync.Datos)) { if ($f -and -not ($script:Datos.Juegos -contains $f)) { [void]$script:Datos.Juegos.Add($f); $nuevos += $f } }
+        Guardar-Datos
+        if ($nuevos.Count -gt 0) { $null = Iniciar-Tarea $tJuegoCambiar @{ Rutas = $nuevos; On = $true } { Cargar-Juegos } }
+        else { Cargar-Juegos }
+    }
+})
+
+# --- Seguridad ---
+$btnRevisar.Add_Click({
+    $null = Iniciar-Tarea $tSeguridad $null {
+        $items = @()
+        foreach ($x in @($Sync.Datos)) {
+            if (-not $x) { continue }
+            if ($x.Ok -eq $true) { $e = 'Bien'; $c = $cVerde } elseif ($x.Ok -eq $false) { $e = 'Revisar'; $c = $cRojo } else { $e = 'Sin datos'; $c = $cTexto2 }
+            $items += , @{ T = ($x.T + '   ·   ' + $x.Det); E = $e; C = $c }
+        }
+        Lista-Poner $listaSeg $items
+    }
+})
+$btnAnalizar.Add_Click({ $null = Iniciar-Tarea $tAnalizar })
+$btnAbrirSeg.Add_Click({ Start-Process 'windowsdefender:' })
+$btnAbrirWU.Add_Click({ Start-Process 'ms-settings:windowsupdate' })
+
+# --- Apps de Windows ---
+function Cargar-AppsWin { $null = Iniciar-Tarea $tAppsWin $null { Llenar-AppsWin } }
+function Llenar-AppsWin {
+    $items = @()
+    foreach ($a in @($Sync.Datos)) {
+        if (-not $a) { continue }
+        $txt = $a.N; if ($a.Ojo) { $txt += '   ·   OJO: ' + $a.Ojo }
+        $items += , @{ T = $txt; E = 'Instalada'; C = $cTexto2; M = $false; D = $a }
+    }
+    $aAppsWin.Lista.Tag.Vacio = 'No quedan apps para quitar. ¡Windows está limpio!'
+    Lista-Poner $aAppsWin.Lista $items
+}
+$aAppsWin.Actualizar.Add_Click({ Cargar-AppsWin })
+$aAppsWin.Si.Add_Click({
+    $sel = Lista-Marcadas $aAppsWin.Lista
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá las apps que quieras quitar.'; return }
+    $script:SelAW = $sel
+    Mostrar-Confirmacion ('Se van a quitar ' + $sel.Count + ' apps de Windows.' + "`n`n" + 'Si alguna te hace falta después, la volvés a instalar gratis desde la Microsoft Store.') 'Sí, quitar' { $null = Iniciar-Tarea $tAppsWinQuitar $script:SelAW { Cargar-AppsWin } }
+})
+$aAppsWin.No.Add_Click({ Start-Process 'ms-windows-store:' })
+
+# Frenar lo que se está haciendo
+$btnCancelar.Add_Click({
+    if (-not $script:Tarea) { return }
+    Mostrar-Confirmacion ('¿Frenar lo que se está haciendo?' + "`n`n" + 'Lo que ya se hizo queda hecho. Si era una medición o una búsqueda, no pasa nada.') 'Sí, frenar' {
+        if ($script:Tarea) {
+            $script:AlTerminar = $null
+            try { $null = $script:Tarea.PS.BeginStop($null, $null) } catch {}
+            $Sync.Paso = 'Cancelado'
+            Log 'Cancelado.'
+        }
+    }
+})
+
+# ==========================================================
+#   Relojes: pantalla en vivo, estado y cosas que pasan solas
+# ==========================================================
+$reloj = New-Object System.Windows.Forms.Timer
+$reloj.Interval = 150
+$reloj.Add_Tick({
+    $l = $null
+    $hubo = $false
+    while ($Sync.Cola.TryDequeue([ref]$l)) { Lista-Log $txtLog $l; $hubo = $true }
+    if ($hubo) { Lista-AlFinal $txtLog; $btnCopiar.Text = 'Copiar detalle' }
+    if ($Sync.Ocupado) { $relleno.BackColor = $cAcento }
+    if ($btnCancelar.Visible -ne [bool]$Sync.Ocupado) { $btnCancelar.Visible = [bool]$Sync.Ocupado }
+    Dibujar-Progreso
+    if ($form.ContainsFocus) { Revisar-HoverTarjetas }
+    Actualizar-Conc
+    Actualizar-Pomo
+    if ($script:Tarea -and $script:Tarea.H.IsCompleted) {
+        try { $null = $script:Tarea.PS.EndInvoke($script:Tarea.H) } catch { if ($Sync.Paso -ne 'Cancelado') { Log-Pantalla ('Error: ' + $_.Exception.Message) } }
+        foreach ($er in $script:Tarea.PS.Streams.Error) { Log-Pantalla ('Error: ' + $er.ToString()) }
+        $script:Tarea.PS.Dispose(); $script:Tarea.RS.Close(); $script:Tarea = $null
+        $Sync.Ocupado = $false
+        $lblTrabajo.Text = ''
+        Mostrar-Terminado
+        Registrar-Historial
+        $siguiente = $script:AlTerminar
+        $script:AlTerminar = $null
+        if ($siguiente) { $null = & $siguiente }
+        Iniciar-Refresco
+    }
+    if ($script:Refresco -and $script:Refresco.H.IsCompleted) {
+        try { $null = $script:Refresco.PS.EndInvoke($script:Refresco.H) } catch {}
+        $script:Refresco.PS.Dispose(); $script:Refresco.RS.Close(); $script:Refresco = $null
+        Llenar-Estado
+    }
+})
+
+$relojLento = New-Object System.Windows.Forms.Timer
+$relojLento.Interval = 5000
+$relojLento.Add_Tick({
+    Contar-Uso
+    Revisar-Pausas
+    if ($form.WindowState -ne 'Minimized') { Iniciar-Refresco }
+    if ($script:SeccionActual -eq 'Bienestar' -and $pestDes.Actual -eq 'Uso de la PC') { Llenar-Uso }
+})
+
+$form.Add_FormClosing({
+    param($s, $ev)
+    if ($Sync.Ocupado) {
+        $ev.Cancel = $true
+        Mostrar-Aviso 'Todavía se está trabajando. Esperá a que termine para cerrar.'
+        return
+    }
+    if ($script:DiarioCambio) { Guardar-Dia }
+    Guardar-Datos
+})
+
+$form.Add_Resize({ Ajustar-Tamanos })
+
+$form.Add_Shown({
+    Cargar-Datos
+    if ($script:Datos.Tema -and $script:Datos.Tema -ne 'Azul') { Aplicar-Tema $script:Datos.Tema }
+    Poner-Menu 'menu'
+    if (-not ($script:Datos.Pruebas -is [System.Collections.ArrayList])) { $script:Datos.Pruebas = New-Object System.Collections.ArrayList }
+    Mostrar-EstadoClave
+    $lblConexion.Text = '●  Abierto como administrador'
+    $lblConexion.ForeColor = $cVerde
+    Mostrar-Seccion 'Resumen'
+    Ajustar-Tamanos
+    Pomo-Reiniciar
+    Revisar-ConcGuardada
+    $reloj.Start()
+    $relojLento.Start()
+    Iniciar-Refresco
+    Log 'Hola! Elegí qué hacer en el menú de arriba a la izquierda.'
+})
+
+$DescBotones = [ordered]@{
+    'OPTIMIZAR TODO' = 'Aplica de una vez todos los ajustes seguros. Después podés deshacer cada uno en "Cambios activos".'
+    'Volver todo como estaba' = 'Deshace todos los cambios del programa y deja Windows como estaba antes.'
+    'Deshacer las marcadas' = 'Vuelve atrás solo los cambios que marcaste en la lista.'
+    'Medir el rendimiento de la PC' = 'Hace una prueba corta del procesador, la memoria y el disco, y te da un puntaje de 0 a 100.'
+    'Activar modo gaming' = 'Prende de una: máximo rendimiento, modo juego, sin grabación de fondo y sin avisos de Windows.'
+    'Desactivar modo gaming' = 'Apaga todo lo que prendió el modo gaming y deja la PC como antes.'
+    'Probar mi conexión' = 'Mide la velocidad de bajada, de subida y el ping de tu internet.'
+    'Actualizar lista' = 'Vuelve a revisar y muestra la lista al día.'
+    'Marcar todas' = 'Marca todos los elementos de la lista de una vez.'
+    'Copiar detalle' = 'Copia lo que pasó en el registro, por si lo querés mandar o guardar.'
+    'Cerrar marcados' = 'Cierra los programas que marcaste para liberar memoria.'
+    'Liberar memoria (sin cerrar nada)' = 'Le pide a cada programa que suelte la memoria que no está usando, sin cerrarlo.'
+    'Sacar del arranque' = 'Los programas marcados dejan de abrirse solos al prender la PC.'
+    'Volver a activar' = 'Los programas marcados vuelven a abrirse solos al prender la PC.'
+    'Apagar marcados' = 'Apaga los servicios marcados para que no trabajen por atrás.'
+    'Volver a encender marcados' = 'Vuelve a encender los servicios marcados, como estaban.'
+    'Limpiar lo marcado' = 'Borra los restos marcados. No toca tus archivos.'
+    'Analizar de nuevo' = 'Vuelve a calcular cuánto espacio se puede liberar.'
+    'Mandar a la papelera' = 'Manda lo marcado a la papelera. Si te arrepentís, lo recuperás de ahí.'
+    'Abrir la carpeta del marcado' = 'Abre la carpeta donde está lo que marcaste, para revisarlo.'
+    'Medir' = 'Calcula qué carpetas ocupan más lugar en el disco.'
+    'Subir' = 'Vuelve a la carpeta anterior.'
+    'Buscar mis juegos' = 'Encuentra los juegos de Steam, Epic y Riot y los pone a andar con la mejor placa de video.'
+    'Quitar los marcados' = 'Saca los juegos marcados de la lista y les quita la prioridad.'
+    'Desinstalar marcados' = 'Desinstala los programas marcados.'
+    'Abrir "Aplicaciones" de Windows' = 'Abre la pantalla de Windows para ver y desinstalar programas.'
+    'Actualizar marcados' = 'Actualiza los programas marcados a su última versión.'
+    'Marcar todos y actualizar' = 'Actualiza todos los programas que tengan versión nueva.'
+    'Quitar las marcadas' = 'Desinstala las apps de Windows marcadas.'
+    'Abrir la Microsoft Store' = 'Abre la tienda de Windows.'
+    'Bloquear' = 'Bloquea las páginas escritas arriba en toda la PC, aunque el programa esté cerrado.'
+    'Desbloquear las marcadas' = 'Vuelve a permitir las páginas marcadas (pide la contraseña si pusiste una).'
+    'Poner contraseña' = 'Pide una contraseña cada vez que quieras sacar un bloqueo.'
+    'Quitar la contraseña' = 'Deja de pedir contraseña para sacar bloqueos.'
+    'Empezar concentración' = 'Bloquea por un rato las páginas que te distraen.'
+    'Terminar ahora' = 'Termina la concentración antes de tiempo.'
+    'Agregar hábito' = 'Suma un hábito nuevo para marcar cada día.'
+    'Borrar hábitos' = 'Borra los hábitos marcados.'
+    'Resumen de la semana' = 'Muestra cómo te fue con tus hábitos y tu tiempo en la semana.'
+    'Analizar con el antivirus' = 'Hace un análisis rápido con el antivirus de Windows.'
+    'Abrir Seguridad de Windows' = 'Abre el panel de seguridad de Windows.'
+    'Buscar actualizaciones de Windows' = 'Revisa si Windows tiene actualizaciones pendientes.'
+    'Buscar aparatos conectados' = 'Muestra los aparatos conectados a tu red de internet.'
+    'Revisar ahora' = 'Vuelve a revisar el estado ahora mismo.'
+    'Reiniciar la PC' = 'Reinicia la PC para que se apliquen los cambios que lo necesitan.'
+}
+
+# ==========================================================
+#   Cartelito con la descripción de cada botón (al pasar el mouse)
+# ==========================================================
+$cartelDesc = New-Object System.Windows.Forms.Panel
+$cartelDesc.Visible = $false
+$cartelDesc.BackColor = $cFondo
+$cartelDesc.Tag = ''
+Doble-Buffer $cartelDesc
+$cartelDesc.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+    $g.Clear($cFondo)
+    $r = Ruta-Redonda 0 0 ($s.Width - 1) ($s.Height - 1) 10
+    $g.FillPath((Pincel $cPanel2), $r)
+    $lp = New-Object System.Drawing.Pen($cAcentoSuave, 1); $g.DrawPath($lp, $r); $lp.Dispose(); $r.Dispose()
+    $fl = [System.Windows.Forms.TextFormatFlags]'WordBreak, Left, Top, NoPrefix'
+    [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$s.Tag, $fChica, (New-Object System.Drawing.Rectangle(12, 8, ($s.Width - 24), ($s.Height - 14))), $cTexto, $fl)
+})
+$form.Controls.Add($cartelDesc)
+function Mostrar-Cartel($btn, [string]$texto) {
+    $ancho = 300
+    $med = [System.Windows.Forms.TextRenderer]::MeasureText($texto, $fChica, (New-Object System.Drawing.Size(($ancho - 24), 1000)), [System.Windows.Forms.TextFormatFlags]'WordBreak')
+    $cartelDesc.Size = New-Object System.Drawing.Size($ancho, ($med.Height + 18))
+    $cartelDesc.Tag = $texto
+    $pt = $form.PointToClient($btn.PointToScreen((New-Object System.Drawing.Point(0, ($btn.Height + 6)))))
+    $x = [Math]::Min($pt.X, $form.ClientSize.Width - $ancho - 10)
+    $y = $pt.Y
+    if ($y + $cartelDesc.Height -gt $form.ClientSize.Height - 6) { $y = $form.PointToClient($btn.PointToScreen((New-Object System.Drawing.Point(0, 0)))).Y - $cartelDesc.Height - 6 }
+    $cartelDesc.Location = New-Object System.Drawing.Point([Math]::Max(6, $x), $y)
+    $cartelDesc.Visible = $true
+    $cartelDesc.BringToFront()
+    $cartelDesc.Invalidate()
+}
+foreach ($b in @($script:EstBtn.Keys)) {
+    $txt = [string]$b.Text
+    if ($DescBotones.Contains($txt)) {
+        $b.Add_MouseEnter({ Mostrar-Cartel $this $DescBotones[[string]$this.Text] })
+        $b.Add_MouseLeave({ $cartelDesc.Visible = $false })
+        $b.Add_MouseDown({ $cartelDesc.Visible = $false })
+    }
+}
+
+$form.Add_FormClosed({
+    try { $reloj.Stop() } catch {}
+    try { $relojLento.Stop() } catch {}
+    try { $icono.Visible = $false; $icono.Dispose() } catch {}
+})
+
+function Modulo-PC { $form }
+Export-ModuleMember -Function 'Modulo-PC'

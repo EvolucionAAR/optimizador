@@ -2877,6 +2877,7 @@ function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [
         $ctl.Cursor = [System.Windows.Forms.Cursors]::Hand
         $ctl.Add_Click({
             $it = $script:Inter[$this.Tag]
+            $script:ToggleClic = @{ K = $this.Tag; On = ($it.On -ne $true); T = [DateTime]::Now.AddMilliseconds(-50) }
             if ($it.On -eq $true) { & $it.No } else { & $it.Si }
         })
     }
@@ -4681,14 +4682,18 @@ $reloj.Add_Tick({
         $siguiente = $script:AlTerminar
         $script:AlTerminar = $null
         if ($siguiente) { $null = & $siguiente }
-        Iniciar-Refresco
+        # El interruptor que se tocó cambia apenas termina (sin esperar la revisión general)
+        $tc = $script:ToggleClic; $script:ToggleClic = $null
+        if ($tc -and $script:InicioTarea -ge $tc.T -and ($script:InicioTarea - $tc.T).TotalSeconds -lt 120 -and $Sync.Paso -ne 'Cancelado') { Poner-Interruptor $tc.K $tc.On }
+        # Si había una revisión en curso, ya viene con datos viejos: se descarta y se hace otra
+        if ($script:Refresco) { $script:RefrescoViejo = $true } else { Iniciar-Refresco }
     }
     if ($script:Refresco -and $script:Refresco.H.IsCompleted) {
         try { $null = $script:Refresco.PS.EndInvoke($script:Refresco.H) } catch {}
         $script:Refresco.PS.Dispose()
         $script:Refresco.RS.Close()
         $script:Refresco = $null
-        Llenar-Estado
+        if ($script:RefrescoViejo) { $script:RefrescoViejo = $false; Iniciar-Refresco } else { Llenar-Estado }
     }
     if ($script:SondeoNotif -and $script:SondeoNotif.H.IsCompleted) {
         try { $null = $script:SondeoNotif.PS.EndInvoke($script:SondeoNotif.H) } catch {}

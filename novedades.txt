@@ -1,1 +1,2 @@
-- Deslizar con la rueda del mouse ya no parpadea ni deja filas encimadas
+- Candados: trabá una categoría o las páginas que marques por días o con su propia contraseña
+- Si alguien las desbloquea a mano, se vuelven a bloquear solas en menos de un minuto

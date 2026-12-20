@@ -425,6 +425,147 @@ $Ayudantes = {
         Escribir-Hosts $l
     }
 
+    # ---------- Candados (los cuida una tarea de Windows que corre como SYSTEM cada minuto) ----------
+    $DirOpt = [System.IO.Path]::Combine($env:ProgramData, 'OptimizadorPC')
+    $DirGuardian = [System.IO.Path]::Combine($DirOpt, 'guardian')
+    $DirPedidos = [System.IO.Path]::Combine($DirOpt, 'pedidos')
+    $ArchCandados = [System.IO.Path]::Combine($DirGuardian, 'candados.json')
+    $ArchGuardian = [System.IO.Path]::Combine($DirGuardian, 'guardian.ps1')
+    $TareaGuardian = 'OptimizadorPC-Guardian'
+$CodigoGuardian = @'
+# Guardian del Optimizador: corre como SYSTEM cada minuto.
+# Atiende pedidos (crear / quitar candados) y vuelve a bloquear las paginas con candado.
+$ErrorActionPreference = 'SilentlyContinue'
+$base = [IO.Path]::Combine($env:ProgramData, 'OptimizadorPC')
+$dir = [IO.Path]::Combine($base, 'guardian')
+$arch = [IO.Path]::Combine($dir, 'candados.json')
+$ped = [IO.Path]::Combine($base, 'pedidos')
+$hosts = [IO.Path]::Combine($env:windir, 'System32\drivers\etc\hosts')
+$utf = New-Object Text.UTF8Encoding($false)
+function Hash([string]$sal, [string]$c) { $sha = [Security.Cryptography.SHA256]::Create(); return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($sal + '|' + $c))).Replace('-', '') }
+function Vence($c) { if (-not $c.Hasta) { return $null }; try { return [DateTime]::Parse([string]$c.Hasta, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } catch { return $null } }
+$cand = @()
+try { $j = [IO.File]::ReadAllText($arch) | ConvertFrom-Json; $cand = @($j | Where-Object { $_ -and $_.Id }) } catch {}
+$ahora = [DateTime]::Now
+$cambio = $false
+if (Test-Path -LiteralPath $ped) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $ped -Filter '*.pedido')) {
+        $r = @{ Ok = $false; Msg = '' }
+        try {
+            $p = [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json
+            if ($p.Tipo -eq 'crear') {
+                $doms = @(@($p.Dominios) | ForEach-Object { ([string]$_).Trim().ToLower() } | Where-Object { $_ -match '^[a-z0-9][a-z0-9\.\-]*\.[a-z]{2,}$' } | Select-Object -Unique)
+                $n = New-Object PSObject -Property ([ordered]@{ Id = [guid]::NewGuid().ToString('N'); Nombre = [string]$p.Nombre; Dominios = $doms; Hasta = $null; Sal = $null; Hash = $null; Creado = $ahora.ToString('o') })
+                if ([int]$p.Dias -gt 0) { $n.Hasta = $ahora.AddDays([int]$p.Dias).ToString('o') }
+                if ([string]$p.Clave) { $n.Sal = [guid]::NewGuid().ToString('N'); $n.Hash = Hash $n.Sal ([string]$p.Clave) }
+                if ($doms.Count -eq 0) { $r.Msg = 'vacio' }
+                elseif (-not $n.Hasta -and -not $n.Hash) { $r.Msg = 'falta' }
+                else { $cand += $n; $cambio = $true; $r.Ok = $true; $r.Id = $n.Id }
+            } elseif ($p.Tipo -eq 'quitar') {
+                $c = @($cand | Where-Object { $_.Id -eq $p.Id })[0]
+                $v = $null; if ($c) { $v = Vence $c }
+                if (-not $c) { $r.Ok = $true }
+                elseif ($v -and $v -gt $ahora) { $r.Msg = 'tiempo' }
+                elseif ($c.Hash -and (Hash ([string]$c.Sal) ([string]$p.Clave)) -ne [string]$c.Hash) { $r.Msg = 'clave' }
+                else { $cand = @($cand | Where-Object { $_.Id -ne $p.Id }); $cambio = $true; $r.Ok = $true }
+            } elseif ($p.Tipo -eq 'actualizar') {
+                # Solo se acepta un guardian nuevo si no hay ningun candado puesto
+                if ($cand.Count -eq 0 -and [string]$p.Codigo) {
+                    [IO.File]::WriteAllText([IO.Path]::Combine($dir, 'guardian.ps1'), [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$p.Codigo)), (New-Object Text.UTF8Encoding($true)))
+                    $r.Ok = $true
+                } else { $r.Msg = 'activos' }
+            } elseif ($p.Tipo -eq 'ping') { $r.Ok = $true }
+        } catch { $r.Msg = 'error' }
+        $tmp = [IO.Path]::Combine($ped, $f.BaseName + '.tmp')
+        [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $r -Compress), $utf)
+        Move-Item -LiteralPath $tmp -Destination ([IO.Path]::Combine($ped, $f.BaseName + '.respuesta')) -Force
+        Remove-Item -LiteralPath $f.FullName -Force
+    }
+}
+# Los que ya vencieron y no tienen contrasena se quitan solos
+$quedan = @($cand | Where-Object { $v = Vence $_; -not ($v -and $v -le $ahora -and -not $_.Hash) })
+if ($quedan.Count -ne $cand.Count) { $cand = $quedan; $cambio = $true }
+if ($cambio) {
+    $txt = '[]'
+    if ($cand.Count -gt 0) { $txt = ConvertTo-Json -InputObject @($cand) -Depth 5 }
+    [IO.File]::WriteAllText($arch, $txt, $utf)
+}
+# Volver a bloquear todo lo que tenga candado
+$doms = @{}
+foreach ($c in $cand) { foreach ($d in @($c.Dominios)) { if ($d) { $doms[([string]$d).ToLower()] = 1 } } }
+if ($doms.Count -gt 0) {
+    $lineas = @(); try { $lineas = @([IO.File]::ReadAllLines($hosts)) } catch {}
+    $hay = @{}
+    foreach ($l in $lineas) { if ($l -match '^\s*0\.0\.0\.0\s+(\S+)') { $hay[$matches[1].ToLower()] = 1 } }
+    $falta = New-Object 'Collections.Generic.List[string]'
+    foreach ($d in $doms.Keys) { foreach ($x in @($d, ('www.' + $d))) { if (-not $hay.ContainsKey($x)) { $falta.Add('0.0.0.0 ' + $x + ' # OptimizadorPC') } } }
+    if ($falta.Count -gt 0) {
+        $todo = New-Object 'Collections.Generic.List[string]'
+        foreach ($l in $lineas) { $todo.Add($l) }
+        $todo.AddRange($falta)
+        for ($i = 0; $i -lt 2; $i++) {
+            try {
+                (Get-Item -LiteralPath $hosts -Force).Attributes = 'Normal'
+                [IO.File]::WriteAllLines($hosts, [string[]]$todo, (New-Object Text.ASCIIEncoding))
+                (Get-Item -LiteralPath $hosts -Force).Attributes = 'ReadOnly'
+                break
+            } catch { & icacls.exe $hosts /reset | Out-Null }
+        }
+        & ipconfig.exe /flushdns | Out-Null
+    }
+    # Que los navegadores no se salteen el bloqueo con su propio DNS
+    foreach ($k in @(@('HKLM:\SOFTWARE\Policies\Google\Chrome', 'DnsOverHttpsMode', 'off', 'String'), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'DnsOverHttpsMode', 'off', 'String'), @('HKLM:\SOFTWARE\Policies\BraveSoftware\Brave', 'DnsOverHttpsMode', 'off', 'String'), @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS', 'Enabled', 0, 'DWord'), @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS', 'Locked', 1, 'DWord'))) {
+        if (-not (Test-Path $k[0])) { New-Item -Path $k[0] -Force | Out-Null }
+        New-ItemProperty -Path $k[0] -Name $k[1] -Value $k[2] -PropertyType $k[3] -Force | Out-Null
+    }
+}
+'@
+    function Leer-Candados {
+        if (-not (Test-Path -LiteralPath $ArchCandados)) { return , @() }
+        try { $j = [System.IO.File]::ReadAllText($ArchCandados) | ConvertFrom-Json; return , @($j | Where-Object { $_ -and $_.Id }) } catch { return , @() }
+    }
+    function Enviar-Pedido($pedido) {
+        [void][System.IO.Directory]::CreateDirectory($DirPedidos)
+        $id = [guid]::NewGuid().ToString('N')
+        $arch = [System.IO.Path]::Combine($DirPedidos, $id + '.pedido')
+        $resp = [System.IO.Path]::Combine($DirPedidos, $id + '.respuesta')
+        [System.IO.File]::WriteAllText($arch, (ConvertTo-Json -InputObject $pedido -Depth 4 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+        $null = Correr 'schtasks.exe' ('/Run /TN ' + $TareaGuardian)
+        for ($i = 0; $i -lt 150; $i++) {
+            Start-Sleep -Milliseconds 500
+            if (Test-Path -LiteralPath $resp) {
+                Start-Sleep -Milliseconds 100
+                $r = $null
+                try { $r = [System.IO.File]::ReadAllText($resp) | ConvertFrom-Json } catch {}
+                Remove-Item -LiteralPath $resp -Force -ErrorAction SilentlyContinue
+                return $r
+            }
+            if ($i -eq 20) { $null = Correr 'schtasks.exe' ('/Run /TN ' + $TareaGuardian) }
+        }
+        Remove-Item -LiteralPath $arch -Force -ErrorAction SilentlyContinue
+        return $null
+    }
+    function Instalar-Guardian {
+        if (-not (Test-Path -LiteralPath $ArchGuardian)) {
+            [void][System.IO.Directory]::CreateDirectory($DirGuardian)
+            [System.IO.File]::WriteAllText($ArchGuardian, $CodigoGuardian, (New-Object System.Text.UTF8Encoding($true)))
+            if (-not (Test-Path -LiteralPath $ArchCandados)) { [System.IO.File]::WriteAllText($ArchCandados, '[]') }
+            # Solo Windows (SYSTEM) puede cambiar esta carpeta: ni el programa ni un administrador la pueden tocar directamente
+            $null = Correr 'icacls.exe' ('"' + $DirGuardian + '" /setowner *S-1-5-18 /T /C /Q')
+            $null = Correr 'icacls.exe' ('"' + $DirGuardian + '" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)RX *S-1-5-32-545:(OI)(CI)RX /T /C /Q')
+        }
+        [void][System.IO.Directory]::CreateDirectory($DirPedidos)
+        $q = (Correr 'schtasks.exe' ('/Query /TN ' + $TareaGuardian)) -join ' '
+        if ($q -notmatch [regex]::Escape($TareaGuardian)) {
+            $null = Correr 'schtasks.exe' ('/Create /TN ' + $TareaGuardian + ' /SC MINUTE /MO 1 /RU SYSTEM /RL HIGHEST /F /TR "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ' + $ArchGuardian + '"')
+        }
+        # Si el guardián cambió en una versión nueva, se actualiza (solo se puede cuando no hay candados puestos)
+        $actual = ''; try { $actual = [System.IO.File]::ReadAllText($ArchGuardian) } catch {}
+        if (($actual -replace "`r", '') -ne ($CodigoGuardian -replace "`r", '') -and @(Leer-Candados).Count -eq 0) {
+            $null = Enviar-Pedido @{ Tipo = 'actualizar'; Codigo = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($CodigoGuardian)) }
+        }
+    }
+
     function Libre-C { try { return (New-Object System.IO.DriveInfo 'C').AvailableFreeSpace } catch { return 0 } }
 }
 . $Ayudantes
@@ -988,7 +1129,40 @@ $tDesbloquear = {
     Desbloquear-Dominios @($Arg) 'OptimizadorPC'
     Paso 'Listo! Páginas desbloqueadas' 100
 }
-$tListaBloqueo = { $Sync.Datos = Dominios-Bloqueados 'OptimizadorPC' }
+$tListaBloqueo = {
+    # Si hay candados y alguien borró la tarea que los cuida, se vuelve a crear
+    if (@(Leer-Candados).Count -gt 0) { Instalar-Guardian }
+    $Sync.Datos = Dominios-Bloqueados 'OptimizadorPC'
+}
+$tCandadoCrear = {
+    Log ''
+    Paso 'Preparando el candado' 15
+    Instalar-Guardian
+    Paso 'Bloqueando las páginas' 40
+    Bloquear-Dominios @($Arg.Dominios) 'OptimizadorPC'
+    Activar-Ajuste 'doh'
+    Paso 'Guardando el candado (puede tardar hasta un minuto)' 65
+    $r = Enviar-Pedido @{ Tipo = 'crear'; Nombre = $Arg.Nombre; Dominios = @($Arg.Dominios); Dias = $Arg.Dias; Clave = $Arg.Clave }
+    $Sync.Datos = $r
+    if ($r -and $r.Ok) {
+        Log ('   Candado puesto: ' + $Arg.Nombre + ' (' + @($Arg.Dominios).Count + ' páginas).')
+        Log '   Si alguien las desbloquea a mano, se vuelven a bloquear solas en menos de un minuto, aunque el programa esté cerrado.'
+        Paso 'Listo! Candado puesto' 100
+    } else {
+        Log '   Las páginas quedaron bloqueadas, pero el candado no se pudo guardar. Probá de nuevo en un minuto.'
+        Paso 'No se pudo poner el candado' 100
+    }
+}
+$tCandadoQuitar = {
+    Log ''
+    Paso 'Quitando el candado (puede tardar hasta un minuto)' 50
+    $r = Enviar-Pedido @{ Tipo = 'quitar'; Id = $Arg.Id; Clave = $Arg.Clave }
+    $Sync.Datos = $r
+    if ($r -and $r.Ok) { Log '   Las páginas siguen bloqueadas: ahora las podés desbloquear como siempre.'; Paso 'Listo! Candado quitado' 100 }
+    elseif ($r -and $r.Msg -eq 'clave') { Paso 'Contraseña incorrecta: el candado sigue puesto' 100 }
+    elseif ($r -and $r.Msg -eq 'tiempo') { Paso 'Todavía no se cumplió el tiempo del candado' 100 }
+    else { Paso 'Windows no respondió: probá de nuevo en un minuto' 100 }
+}
 
 $tPrueba = {
     Log ''
@@ -2854,6 +3028,7 @@ function Ajustar-Tamanos {
     Aplicar-Layout
     if ($script:DespListo) { Refrescar-Desplazables }
     if ($capa.Visible) { $capa.Size = $form.ClientSize; Centrar-Capa }
+    if ($capaCand -and $capaCand.Visible) { $capaCand.Size = $form.ClientSize; Centrar-Cand }
     if ($capaColor.Visible) { $capaColor.Size = $form.ClientSize; $cardColor.Left = [int](($capaColor.Width - $cardColor.Width) / 2); $cardColor.Top = [int](($capaColor.Height - $cardColor.Height) / 2) }
 }
 
@@ -3409,9 +3584,13 @@ $txtBuscarWeb = New-Object System.Windows.Forms.TextBox
 $txtBuscarWeb.BackColor = $cPanel; $txtBuscarWeb.ForeColor = $cTexto; $txtBuscarWeb.BorderStyle = 'FixedSingle'
 $txtBuscarWeb.Font = New-Object System.Drawing.Font('Segoe UI', 11)
 $txtBuscarWeb.Location = New-Object System.Drawing.Point(56, 108)
-$sub.Controls.Add((Reg $txtBuscarWeb 'full' 0 -1 232))
+$sub.Controls.Add((Reg $txtBuscarWeb 'full' 0 -1 344))
+$btnClave.Width = 200
 $btnClave.Top = 106
 $sub.Controls.Add((Reg $btnClave 'der'))
+$btnCandados = New-Boton '🔒 Candados' 132 30
+$btnCandados.Top = 106
+$sub.Controls.Add((Reg $btnCandados 'der' 0 -1 206))
 $listaWebs = New-ListaLinda $true 40 $fNormal 'No hay páginas bloqueadas.'
 $listaWebs.Location = New-Object System.Drawing.Point(0, 146)
 $sub.Controls.Add((Reg $listaWebs 'full' 0 56))
@@ -4249,17 +4428,19 @@ function Cargar-Bloqueo { $null = Iniciar-Tarea $tListaBloqueo $null { Llenar-Bl
 $script:WebsBloqueadas = @()
 function Llenar-Bloqueo {
     $script:WebsBloqueadas = @(@($Sync.Datos) | Where-Object { $_ })
+    Leer-CandadosUI
     Filtrar-Webs
 }
 # Muestra solo las páginas que contienen lo escrito en "Buscar" (sin hacer falta escribir www. ni .com)
 $script:VistaWeb = ''
 function Filtrar-Webs {
+    $mapa = Mapa-Candados
     $q = $txtBuscarWeb.Text.Trim().ToLower() -replace '^(https?://)?(www\.)?', ''
     $items = @()
     if ($script:VistaWeb -eq '') {
         foreach ($d in $script:WebsBloqueadas) {
             if ($q -and ([string]$d).ToLower().IndexOf($q) -lt 0) { continue }
-            $items += , @{ T = $d; E = 'Bloqueada'; C = $cAmarillo; M = $false; D = $d }
+            $items += , (Item-Web $d $mapa)
         }
         $listaWebs.Tag.Vacio = 'No hay páginas bloqueadas.'
         if ($q -and $items.Count -eq 0) { $listaWebs.Tag.Vacio = 'Ninguna página bloqueada contiene "' + $txtBuscarWeb.Text.Trim() + '".' }
@@ -4268,7 +4449,7 @@ function Filtrar-Webs {
         $ya = @{}; foreach ($d in $script:WebsBloqueadas) { $ya[[string]$d] = 1 }
         foreach ($d in $ListasRapidas[$script:VistaWeb]) {
             if ($q -and ([string]$d).ToLower().IndexOf($q) -lt 0) { continue }
-            if ($ya.ContainsKey($d)) { $items += , @{ T = $d; E = 'Bloqueada'; C = $cAmarillo; M = $false; D = $d } }
+            if ($ya.ContainsKey($d)) { $items += , (Item-Web $d $mapa) }
             else { $items += , @{ T = $d; E = 'Sin bloquear'; C = $cTexto2; M = $true; D = $d } }
         }
         $listaWebs.Tag.Vacio = 'No hay páginas que coincidan.'
@@ -4332,6 +4513,17 @@ $btnDesbloquear.Add_Click({
     }
     $sel = Lista-Marcadas $listaWebs
     if ($sel.Count -eq 0) { Mostrar-Aviso 'Marcá las páginas que quieras desbloquear.'; return }
+    $mapa = Mapa-Candados
+    $trab = @($sel | Where-Object { $mapa.ContainsKey(([string]$_).ToLower()) })
+    if ($trab.Count -gt 0) {
+        $sel = @($sel | Where-Object { -not $mapa.ContainsKey(([string]$_).ToLower()) })
+        if ($sel.Count -eq 0) { Mostrar-Aviso ('Las páginas marcadas tienen candado (🔒) y no se pueden desbloquear así.' + "`n`n" + 'Para sacar un candado, tocá "Candados".'); return }
+        $script:SelWebs = $sel
+        Mostrar-Confirmacion ([string]$trab.Count + ' de las páginas marcadas tienen candado (🔒) y van a seguir bloqueadas.' + "`n`n" + '¿Desbloquear las otras ' + $sel.Count + '?') 'Sí, desbloquear' {
+            Pedir-Clave ('Para desbloquear ' + $script:SelWebs.Count + ' páginas hace falta la contraseña.') { $null = Iniciar-Tarea $tDesbloquear $script:SelWebs { Cargar-Bloqueo } }
+        }
+        return
+    }
     $script:SelWebs = $sel
     Pedir-Clave ('Para desbloquear ' + $sel.Count + ' páginas hace falta la contraseña.') { $null = Iniciar-Tarea $tDesbloquear $script:SelWebs { Cargar-Bloqueo } }
 })
@@ -5117,6 +5309,7 @@ $DescBotones = [ordered]@{
     'Actualizar lista' = 'Vuelve a revisar y muestra la lista al día.'
     'Marcar todas' = 'Marca todos los elementos de la lista de una vez.'
     'Copiar' = 'Copia lo que pasó en el registro, por si lo querés mandar o guardar.'
+    '🔒 Candados' = 'Trabá una categoría o las páginas que marques por días o con su propia contraseña. Ni borrándolas a mano se desbloquean.'
     'Cerrar marcados' = 'Cierra los programas que marcaste para liberar memoria.'
     'Liberar memoria (sin cerrar nada)' = 'Le pide a cada programa que suelte la memoria que no está usando, sin cerrarlo.'
     'Sacar del arranque' = 'Los programas marcados dejan de abrirse solos al prender la PC.'
@@ -5198,6 +5391,196 @@ foreach ($b in @($script:EstBtn.Keys)) {
 }
 
 
+
+
+# ==========================================================
+#   Candados: trabar páginas por días o con su propia contraseña
+# ==========================================================
+$ArchCandadosUI = [System.IO.Path]::Combine($env:ProgramData, 'OptimizadorPC\guardian\candados.json')
+$script:CandadosAct = @()
+function Fecha-Candado($c) {
+    if (-not $c.Hasta) { return $null }
+    try { return [DateTime]::Parse([string]$c.Hasta, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } catch { return $null }
+}
+function Leer-CandadosUI {
+    $r = @()
+    if (Test-Path -LiteralPath $ArchCandadosUI) { try { $j = [System.IO.File]::ReadAllText($ArchCandadosUI) | ConvertFrom-Json; $r = @($j | Where-Object { $_ -and $_.Id }) } catch {} }
+    $ahora = [DateTime]::Now
+    $script:CandadosAct = @($r | Where-Object { $v = Fecha-Candado $_; ($v -and $v -gt $ahora) -or $_.Hash })
+}
+function Texto-Candado($c) {
+    $v = Fecha-Candado $c
+    if ($v -and $v -gt [DateTime]::Now) { $t = 'Hasta ' + $v.ToString('dd/MM/yyyy'); if ($c.Hash) { $t += ' + contraseña' }; return $t }
+    return 'Con contraseña'
+}
+function Mapa-Candados {
+    $m = @{}
+    foreach ($c in @($script:CandadosAct)) { foreach ($d in @($c.Dominios)) { if ($d) { $m[([string]$d).ToLower()] = $c } } }
+    return $m
+}
+function Item-Web([string]$d, $mapa) {
+    $k = $d.ToLower()
+    if ($mapa -and $mapa.ContainsKey($k)) { return @{ T = $d; E = ('🔒 ' + (Texto-Candado $mapa[$k])); C = $cAcentoSuave; M = $false; D = $d } }
+    return @{ T = $d; E = 'Bloqueada'; C = $cAmarillo; M = $false; D = $d }
+}
+
+$capaCand = New-Object System.Windows.Forms.Panel
+$capaCand.BackColor = $cLogFondo; $capaCand.Visible = $false
+$cardCand = New-Object System.Windows.Forms.Panel
+$cardCand.Size = New-Object System.Drawing.Size(580, 424)
+$cardCand.BackColor = $cPanel
+Doble-Buffer $cardCand
+$cardCand.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
+$capaCand.Controls.Add($cardCand)
+$form.Controls.Add($capaCand)
+$lblCandTit = New-Texto 'Candados' 26 18 528 28 $fSub $cTexto
+$cardCand.Controls.Add($lblCandTit)
+$lblCandTxt = New-Texto '' 26 48 528 56 $fDesc $cTexto2
+$cardCand.Controls.Add($lblCandTxt)
+# Vista: lista de candados
+$listaCand = New-ListaLinda $true 38 $fNormal 'No hay candados puestos. Tocá "Nuevo candado".'
+$listaCand.Location = New-Object System.Drawing.Point(26, 108)
+$listaCand.Size = New-Object System.Drawing.Size(528, 218)
+$cardCand.Controls.Add($listaCand)
+$btnCandNuevo = New-Boton 'Nuevo candado' 172 40 $true
+$btnCandNuevo.Location = New-Object System.Drawing.Point(26, 358)
+$cardCand.Controls.Add($btnCandNuevo)
+$btnCandQuitar = New-Boton 'Quitar el marcado' 172 40
+$btnCandQuitar.Location = New-Object System.Drawing.Point(204, 358)
+$cardCand.Controls.Add($btnCandQuitar)
+$btnCandCerrar = New-Boton 'Cerrar' 172 40
+$btnCandCerrar.Location = New-Object System.Drawing.Point(382, 358)
+$cardCand.Controls.Add($btnCandCerrar)
+# Vista: nuevo candado
+$lblCandQue = New-Texto 'Qué querés trabar' 26 108 528 20 $fNegrita $cTexto
+$cardCand.Controls.Add($lblCandQue)
+$segCandQue = New-Segmentos $cardCand 26 130 @(@{ Texto = 'Redes'; Valor = 'redes' }, @{ Texto = 'Videos'; Valor = 'videos' }, @{ Texto = 'Apuestas'; Valor = 'apuestas' }, @{ Texto = 'Adultos'; Valor = 'adultos' }, @{ Texto = 'Las marcadas'; Valor = 'marcadas' }) $null 34
+$lblCandCuanto = New-Texto 'Por cuánto tiempo' 26 176 528 20 $fNegrita $cTexto
+$cardCand.Controls.Add($lblCandCuanto)
+$segCandDias = New-Segmentos $cardCand 26 198 @(@{ Texto = '1 día'; Valor = 1 }, @{ Texto = '7 días'; Valor = 7 }, @{ Texto = '30 días'; Valor = 30 }, @{ Texto = '90 días'; Valor = 90 }, @{ Texto = 'Sin fecha'; Valor = 0 }) $null 34
+$lblCandClave = New-Texto 'Contraseña del candado (opcional)' 26 244 256 20 $fNegrita $cTexto
+$cardCand.Controls.Add($lblCandClave)
+$lblCandRep = New-Texto 'Repetila' 298 244 256 20 $fNegrita $cTexto
+$cardCand.Controls.Add($lblCandRep)
+$txtCand1 = New-Object System.Windows.Forms.TextBox
+$txtCand2 = New-Object System.Windows.Forms.TextBox
+foreach ($t in @($txtCand1, $txtCand2)) {
+    $t.UseSystemPasswordChar = $true
+    $t.BackColor = $cPanel2; $t.ForeColor = $cTexto; $t.BorderStyle = 'FixedSingle'
+    $t.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $t.Width = 256
+    $cardCand.Controls.Add($t)
+}
+$txtCand1.Location = New-Object System.Drawing.Point(26, 266)
+$txtCand2.Location = New-Object System.Drawing.Point(298, 266)
+$lblCandNota = New-Texto 'Si elegís "Sin fecha", la contraseña es obligatoria. Lo más seguro es que la elija otra persona y no te la diga.' 26 302 528 36 $fChica $cTexto2
+$cardCand.Controls.Add($lblCandNota)
+$lblCandErr = New-Texto '' 26 332 528 22 $fNegrita $cRojo
+$cardCand.Controls.Add($lblCandErr)
+$btnCandCancelar = New-Boton 'Volver' 256 40
+$cardCand.Controls.Add($btnCandCancelar)
+$btnCandPoner = New-Boton 'Poner candado' 256 40 $true
+$cardCand.Controls.Add($btnCandPoner)
+Segmentos-Marcar $segCandQue 'adultos'
+Segmentos-Marcar $segCandDias 30
+$script:ModoCand = 'lista'
+$script:CandQuitar = $null
+
+function Centrar-Cand {
+    $cardCand.Left = [int](($capaCand.Width - $cardCand.Width) / 2)
+    $cardCand.Top = [int][Math]::Max(0, ($capaCand.Height - $cardCand.Height) / 2)
+}
+function Llenar-ListaCand {
+    Leer-CandadosUI
+    $items = @()
+    foreach ($c in $script:CandadosAct) { $items += , @{ T = ([string]$c.Nombre + '   ·   ' + @($c.Dominios).Count + ' páginas'); E = (Texto-Candado $c); C = $cAcentoSuave; M = $false; D = $c } }
+    Lista-Poner $listaCand $items
+}
+function Mostrar-Cand([string]$modo) {
+    $script:ModoCand = $modo
+    $esLista = ($modo -eq 'lista'); $esNuevo = ($modo -eq 'nuevo'); $esQuitar = ($modo -eq 'quitar')
+    foreach ($c in @($listaCand, $btnCandNuevo, $btnCandQuitar, $btnCandCerrar)) { $c.Visible = $esLista }
+    foreach ($c in (@($lblCandQue, $lblCandCuanto, $lblCandRep, $txtCand2, $lblCandNota) + @($segCandQue.Botones) + @($segCandDias.Botones))) { $c.Visible = $esNuevo }
+    foreach ($c in @($lblCandClave, $txtCand1, $btnCandCancelar, $btnCandPoner)) { $c.Visible = (-not $esLista) }
+    $lblCandErr.Text = ''
+    $txtCand1.Text = ''; $txtCand2.Text = ''
+    if ($esLista) {
+        $lblCandTit.Text = 'Candados'
+        $lblCandTxt.Text = 'Las páginas con candado no se pueden desbloquear hasta que pase la fecha o se ponga su contraseña. Si alguien las desbloquea a mano, se vuelven a bloquear solas en menos de un minuto, aunque el programa esté cerrado.'
+        $lblCandErr.Top = 330
+        $cardCand.Height = 424
+        Llenar-ListaCand
+    } elseif ($esNuevo) {
+        $lblCandTit.Text = 'Nuevo candado'
+        $lblCandTxt.Text = 'Elegí qué páginas trabar y por cuánto tiempo. Se bloquean al instante. "Las marcadas" son las que marcaste en la lista de páginas.'
+        $lblCandClave.Text = 'Contraseña del candado (opcional)'
+        $lblCandClave.Top = 244; $lblCandClave.Width = 256
+        $txtCand1.Top = 266; $txtCand1.Width = 256
+        $lblCandErr.Top = 338
+        $btnCandCancelar.Text = 'Volver'; $btnCandPoner.Text = 'Poner candado'
+        $btnCandCancelar.Location = New-Object System.Drawing.Point(26, 366)
+        $btnCandPoner.Location = New-Object System.Drawing.Point(298, 366)
+        $cardCand.Height = 432
+    } else {
+        $lblCandTit.Text = 'Quitar candado: ' + [string]$script:CandQuitar.Nombre
+        $lblCandTxt.Text = 'Escribí la contraseña de este candado. Las páginas siguen bloqueadas: después las podés desbloquear como siempre.'
+        $lblCandClave.Text = 'Contraseña del candado'
+        $lblCandClave.Top = 108; $lblCandClave.Width = 528
+        $txtCand1.Top = 130; $txtCand1.Width = 528
+        $lblCandErr.Top = 168
+        $btnCandCancelar.Text = 'Volver'; $btnCandPoner.Text = 'Quitar candado'
+        $btnCandCancelar.Location = New-Object System.Drawing.Point(26, 196)
+        $btnCandPoner.Location = New-Object System.Drawing.Point(298, 196)
+        $cardCand.Height = 262
+    }
+    $capaCand.Location = New-Object System.Drawing.Point(0, 0); $capaCand.Size = $form.ClientSize
+    Centrar-Cand
+    $capaCand.Visible = $true; $capaCand.BringToFront()
+    if (-not $esLista) { [void]$txtCand1.Focus() }
+}
+$NombresCat = @{ redes = 'Redes'; videos = 'Videos'; apuestas = 'Apuestas'; adultos = 'Adultos' }
+$btnCandados.Add_Click({ Mostrar-Cand 'lista' })
+$btnCandCerrar.Add_Click({ $capaCand.Visible = $false })
+$btnCandNuevo.Add_Click({ Mostrar-Cand 'nuevo' })
+$btnCandCancelar.Add_Click({ Mostrar-Cand 'lista' })
+$btnCandQuitar.Add_Click({
+    $sel = @(Lista-Marcadas $listaCand)
+    if ($sel.Count -eq 0) { $lblCandErr.Text = 'Marcá el candado que quieras quitar.'; return }
+    $c = $sel[0]
+    $v = Fecha-Candado $c
+    if ($v -and $v -gt [DateTime]::Now) { $lblCandErr.Text = 'Este candado no se puede quitar hasta el ' + $v.ToString('dd/MM/yyyy HH:mm') + ', ni con contraseña.'; return }
+    $script:CandQuitar = $c
+    Mostrar-Cand 'quitar'
+})
+$btnCandPoner.Add_Click({
+    if ($script:ModoCand -eq 'quitar') {
+        if (-not $txtCand1.Text) { $lblCandErr.Text = 'Escribí la contraseña.'; return }
+        $arg = @{ Id = [string]$script:CandQuitar.Id; Clave = $txtCand1.Text }
+        $capaCand.Visible = $false
+        $null = Iniciar-Tarea $tCandadoQuitar $arg {
+            $r = $Sync.Datos
+            if ($r -and $r.Msg -eq 'clave') { Mostrar-Aviso 'Contraseña incorrecta. El candado sigue puesto.' }
+            elseif (-not $r) { Mostrar-Aviso 'Windows no respondió. Probá de nuevo en un minuto.' }
+            Cargar-Bloqueo
+        }
+        return
+    }
+    $que = [string]$segCandQue.Valor
+    $dias = [int]$segCandDias.Valor
+    if ($que -eq 'marcadas') { $doms = @(Lista-Marcadas $listaWebs); $nombre = [string]$doms.Count + ' páginas elegidas' }
+    else { $doms = @($ListasRapidas[$que]); $nombre = $NombresCat[$que] }
+    if ($doms.Count -eq 0) { $lblCandErr.Text = 'Primero marcá páginas en la lista, o elegí una categoría.'; return }
+    if ($txtCand1.Text -ne $txtCand2.Text) { $lblCandErr.Text = 'Las dos contraseñas no son iguales.'; return }
+    if ($txtCand1.Text -and $txtCand1.Text.Length -lt 4) { $lblCandErr.Text = 'La contraseña tiene que tener al menos 4 caracteres.'; return }
+    if ($dias -eq 0 -and -not $txtCand1.Text) { $lblCandErr.Text = 'Con "Sin fecha" hace falta una contraseña.'; return }
+    $arg = @{ Nombre = $nombre; Dominios = $doms; Dias = $dias; Clave = $txtCand1.Text }
+    $capaCand.Visible = $false
+    $null = Iniciar-Tarea $tCandadoCrear $arg {
+        if (-not ($Sync.Datos -and $Sync.Datos.Ok)) { Mostrar-Aviso 'Las páginas quedaron bloqueadas, pero el candado no se pudo guardar. Probá de nuevo en un minuto.' }
+        Cargar-Bloqueo
+    }
+})
+$form.Add_KeyDown({ param($s, $e) if ($capaCand.Visible -and $e.KeyCode -eq 'Escape') { $capaCand.Visible = $false } })
 
 # ==========================================================
 #   Compactar: todo un poco más chico para aprovechar el espacio

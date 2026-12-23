@@ -1,1 +1,2 @@
-- Protección más fuerte de los bloqueos con candado
+- Diseño nuevo: menú lateral fijo con las secciones agrupadas
+- Pantalla de Inicio con el estado del equipo (procesador, memoria, disco)

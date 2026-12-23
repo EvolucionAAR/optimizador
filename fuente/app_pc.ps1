@@ -880,13 +880,24 @@ $RutaIfeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execu
 $tRefresco = {
     $d = @{}
     try {
-        $d.CPU = [int](Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+        $proc = @(Get-CimInstance Win32_Processor)
+        $d.CPU = [int]($proc | Measure-Object -Property LoadPercentage -Average).Average
+        $d.CPUNAME = ([string]$proc[0].Name).Trim()
+        $d.NUCLEOS = [int]($proc | Measure-Object -Property NumberOfCores -Sum).Sum
         $os = Get-CimInstance Win32_OperatingSystem
         $d.MEMLIBRE = [double]$os.FreePhysicalMemory * 1KB
         $d.MEMTOTAL = [double]$os.TotalVisibleMemorySize * 1KB
         $d.UP = ((Get-Date) - $os.LastBootUpTime).TotalSeconds
+        $d.OSNAME = ([string]$os.Caption).Replace('Microsoft ', '').Trim()
     } catch {}
+    try { $d.GPUNAME = ([string](@(Get-CimInstance Win32_VideoController | Where-Object { $_.Name }) | Select-Object -First 1).Name).Trim() } catch {}
     try { $c = New-Object System.IO.DriveInfo 'C'; $d.DISCO = [double]$c.AvailableFreeSpace; $d.DISCOT = [double]$c.TotalSize } catch {}
+    try {
+        $top = @(Get-Process -ErrorAction SilentlyContinue | Group-Object ProcessName | ForEach-Object {
+            New-Object psobject -Property @{ N = $_.Name; Mem = [double](($_.Group | Measure-Object WorkingSet64 -Sum).Sum); Ruta = [string]($_.Group[0].Path) }
+        } | Sort-Object { $_.Mem } -Descending | Select-Object -First 6)
+        $d.TOP = @($top | ForEach-Object { @{ N = $_.N; Mem = $_.Mem; Ruta = $_.Ruta } })
+    } catch {}
     $o = Leer-Originales
     $d.CAMBIOS = @($o.Keys)
     $act = ((Correr 'powercfg.exe' '/getactivescheme') -join ' ')
@@ -2317,6 +2328,7 @@ $cTexto2 = Color '#a3b4da'
 $cVerde = Color '#3ddc84'
 $cRojo = Color '#ff6b6b'
 $cAmarillo = Color '#ffc857'
+$cViol = Color '#8b5cf6'
 $cLogFondo = Color '#040a1f'
 
 $fNormal = New-Object System.Drawing.Font('Segoe UI', 10)
@@ -2931,9 +2943,9 @@ $arriba.Height = 54
 $arriba.BackColor = $cLateral
 
 $lateral = New-Object System.Windows.Forms.Panel
-$lateral.Dock = 'None'
-$lateral.Visible = $false
-$lateral.Width = 236
+$lateral.Dock = 'Left'
+$lateral.Visible = $true
+$lateral.Width = 234
 $lateral.BackColor = $cLateral
 
 $form.Controls.Add($opciones)
@@ -2967,6 +2979,7 @@ $derecha.WrapContents = $false
 $derecha.Padding = New-Object System.Windows.Forms.Padding(0, 10, 16, 0)
 $derecha.BackColor = [System.Drawing.Color]::Transparent
 $btnColor = New-Boton 'Apariencia' 110 34
+$btnColor.Visible = $false
 $btnColor.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
 $lblConexion = New-Object System.Windows.Forms.Label
 $lblConexion.AutoSize = $false
@@ -3024,38 +3037,26 @@ function New-BotonBarra([int]$codigo, [string]$texto, [int]$x, [int]$w) {
     return $b
 }
 $btnHamb = New-BotonBarra 0xE700 '' 14 44
-$lblTrabajo.Left = 72
+$btnHamb.Visible = $false
+$lblTrabajo.Left = 18
 $lblTrabajo.Width = 440
-function Ubicar-Menu {
-    $lateral.Location = New-Object System.Drawing.Point(0, $arriba.Height)
-    $lateral.Height = [Math]::Max(100, $form.ClientSize.Height - $arriba.Height)
-}
-function Cerrar-Menu {
-    if ($lateral.Visible) { $lateral.Visible = $false }
-    $btnHamb.Tag.Activo = $false; $btnHamb.Invalidate()
-}
-function Alternar-Menu {
-    if ($lateral.Visible) { Cerrar-Menu; return }
-    Ubicar-Menu
-    $lateral.Visible = $true
-    $lateral.BringToFront()
-    $btnHamb.Tag.Activo = $true; $btnHamb.Invalidate()
-}
+function Ubicar-Menu { }
+function Cerrar-Menu { }
+function Alternar-Menu { }
 $btnHamb.Add_Click({ Alternar-Menu })
 $lateral.Add_Paint({
     param($s, $e)
     $lp = New-Object System.Drawing.Pen($cBorde, 1)
     $e.Graphics.DrawLine($lp, ($s.Width - 1), 0, ($s.Width - 1), $s.Height); $lp.Dispose()
 })
-foreach ($zona in @($opciones, $actividad, $estadoBar)) { $zona.Add_MouseDown({ if ($lateral.Visible) { Cerrar-Menu } }) }
-$form.Add_KeyDown({ param($s, $e) if ($lateral.Visible -and $e.KeyCode -eq 'Escape') { Cerrar-Menu } })
+
 
 # --- Menú de la izquierda ---
 $secciones = @{}
 $botonesMenu = @{}
 $logo = New-Object System.Windows.Forms.Panel
 $logo.Dock = 'Top'
-$logo.Height = 100
+$logo.Height = 84
 $logo.BackColor = $cLateral
 Doble-Buffer $logo
 $logo.Add_Paint({
@@ -3073,20 +3074,70 @@ $logo.Add_Paint({
 })
 
 $menu = @(
-    @('Inicio', 0xE80F), @('Resumen', 0xE9D9), @('Rendimiento', 0xE945), @('Juegos', 0xE7FC), @('Limpieza', 0xE74D),
-    @('Internet', 0xE774), @('Productividad', 0xE823), @('Bienestar', 0xE734), @('Seguridad', 0xE72E), @('Herramientas', 0xE90F), @('Apariencia', 0xE790)
+    @('#GENERAL', 0), @('Inicio', 0xE80F), @('Resumen', 0xE9D9), @('Rendimiento', 0xE945), @('Juegos', 0xE7FC),
+    @('#MANTENIMIENTO', 0), @('Limpieza', 0xE74D), @('Internet', 0xE774), @('Seguridad', 0xE72E), @('Herramientas', 0xE90F),
+    @('#TU DÍA', 0), @('Productividad', 0xE823), @('Bienestar', 0xE734),
+    @('#PERSONALIZACIÓN', 0), @('Apariencia', 0xE790),
+    @('#EQUIPO', 0), @('Cambiar de equipo', 0xE80F)
 )
 function Elegir-Menu([string]$n) {
-    if ($n -eq 'Inicio') { Cerrar-Menu; if ($script:VolverInicio) { & $script:VolverInicio }; return }
-    if ($n -eq 'Apariencia') { Cerrar-Menu; Abrir-Apariencia; return }
+    if ($n -like '#*') { return }
+    if ($n -eq 'Cambiar de equipo') { if ($script:VolverInicio) { & $script:VolverInicio }; return }
+    if ($n -eq 'Apariencia') { Abrir-Apariencia; return }
     Mostrar-Seccion $n
 }
 $script:MenuHover = $null
-for ($i = $menu.Count - 1; $i -ge 0; $i--) {
-    $n = $menu[$i][0]
+$script:menuItems = @()
+$script:menuOff = 0
+$script:menuH = 0
+
+$menuBox = New-Object System.Windows.Forms.Panel
+$menuBox.Dock = 'Fill'
+$menuBox.BackColor = $cLateral
+Doble-Buffer $menuBox
+$lateral.Controls.Add($menuBox)
+
+$menuBar = New-Object System.Windows.Forms.Panel
+$menuBar.Width = 4
+$menuBar.BackColor = $cAcentoSuave
+$menuBar.Visible = $false
+$menuBox.Controls.Add($menuBar)
+
+function Menu-Scroll([int]$delta) {
+    $vis = $menuBox.ClientSize.Height
+    if ($vis -lt 10) { return }
+    $max = [Math]::Max(0, $script:menuH - $vis)
+    $script:menuOff = [Math]::Max(0, [Math]::Min($max, $script:menuOff + $delta))
+    $w = $menuBox.ClientSize.Width
+    foreach ($mi in $script:menuItems) { $mi.C.Top = $mi.Y - $script:menuOff; $mi.C.Width = $w }
+    if ($max -gt 0) {
+        $bh = [Math]::Max(30, [int]($vis * $vis / $script:menuH))
+        $menuBar.SetBounds(($w - 5), [int](($vis - $bh) * $script:menuOff / $max), 4, $bh)
+        $menuBar.Visible = $true; $menuBar.BringToFront()
+    } else { $menuBar.Visible = $false }
+}
+$menuBox.Add_MouseWheel({ param($s, $e) Menu-Scroll ([int](-$e.Delta / 120 * 44)) })
+$menuBox.Add_Resize({ Menu-Scroll 0 })
+
+$yMenu = 8
+foreach ($par in $menu) {
+    $n = $par[0]
+    if ($n -like '#*') {
+        $h = New-Object System.Windows.Forms.Panel
+        $h.SetBounds(0, $yMenu, 232, 26); $h.BackColor = $cLateral
+        $h.Tag = $n.Substring(1)
+        Doble-Buffer $h
+        $h.Add_Paint({ param($s, $e)
+            [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$s.Tag, $fChica, (New-Object System.Drawing.Rectangle(28, 8, 200, 16)), (Aclarar $cTexto2 -30), [System.Windows.Forms.TextFormatFlags]'NoPrefix')
+        })
+        $h.Add_MouseWheel({ param($s, $e) Menu-Scroll ([int](-$e.Delta / 120 * 44)) })
+        $menuBox.Controls.Add($h)
+        $script:menuItems += , @{ C = $h; Y = $yMenu }
+        $yMenu += 26
+        continue
+    }
     $it = New-Object System.Windows.Forms.Panel
-    $it.Dock = 'Top'
-    $it.Height = 52
+    $it.SetBounds(0, $yMenu, 232, 44)
     $it.BackColor = $cLateral
     $it.Cursor = [System.Windows.Forms.Cursors]::Hand
     Doble-Buffer $it
@@ -3096,20 +3147,20 @@ for ($i = $menu.Count - 1; $i -ge 0; $i--) {
         $g.SmoothingMode = 'AntiAlias'
         $n = $s.Tag
         if ($script:SeccionActual -eq $n) {
-            $ruta = Ruta-Redonda 10 4 ($s.Width - 20) ($s.Height - 8) 10
-            Pintar-Metal $g $ruta 4 ($s.Height - 8) $cPanel2 12
+            $ruta = Ruta-Redonda 10 3 ($s.Width - 20) ($s.Height - 6) 10
+            Pintar-Metal $g $ruta 3 ($s.Height - 6) $cPanel2 12
             $ruta.Dispose()
-            $barraM = Ruta-Redonda 10 12 4 ($s.Height - 24) 2
+            $barraM = Ruta-Redonda 10 11 4 ($s.Height - 22) 2
             $g.FillPath((Pincel $cAcento), $barraM); $barraM.Dispose()
         } elseif ($script:MenuHover -eq $n) {
-            $ruta = Ruta-Redonda 10 4 ($s.Width - 20) ($s.Height - 8) 10
+            $ruta = Ruta-Redonda 10 3 ($s.Width - 20) ($s.Height - 6) 10
             $g.FillPath((Pincel $cPanel), $ruta); $ruta.Dispose()
         }
     })
-    $ico = New-Texto '' 26 0 30 52 $fNormal $cTexto2
-    if ($fIconos) { $ico.Text = [string][char]$menu[$i][1]; $ico.Font = $fIconos }
+    $ico = New-Texto '' 26 0 30 44 $fNormal $cTexto2
+    if ($fIconos) { $ico.Text = [string][char]$par[1]; $ico.Font = $fIconos }
     $ico.TextAlign = 'MiddleLeft'
-    $txt = New-Texto $n 60 0 160 52 $fSub $cTexto2
+    $txt = New-Texto $n 60 0 160 44 $fSub $cTexto2
     $txt.TextAlign = 'MiddleLeft'
     $it.Controls.Add($ico)
     $it.Controls.Add($txt)
@@ -3119,17 +3170,43 @@ for ($i = $menu.Count - 1; $i -ge 0; $i--) {
         $ctl.Add_Click({ Elegir-Menu $this.Tag })
         $ctl.Add_MouseEnter({ $script:MenuHover = $this.Tag; $botonesMenu[$this.Tag].P.Invalidate() })
         $ctl.Add_MouseLeave({ $script:MenuHover = $null; $botonesMenu[$this.Tag].P.Invalidate() })
+        $ctl.Add_MouseWheel({ param($s, $e) Menu-Scroll ([int](-$e.Delta / 120 * 44)) })
     }
-    $lateral.Controls.Add($it)
+    $menuBox.Controls.Add($it)
+    $script:menuItems += , @{ C = $it; Y = $yMenu }
     $botonesMenu[$n] = @{ P = $it; I = $ico; T = $txt }
+    $yMenu += 46
 }
+$script:menuH = $yMenu + 8
+
 $lateral.Controls.Add($logo)
+
+$pieLateral = New-Object System.Windows.Forms.Panel
+$pieLateral.Dock = 'Bottom'
+$pieLateral.Height = 64
+$pieLateral.BackColor = $cLateral
+Doble-Buffer $pieLateral
+$pieLateral.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+    $r = Ruta-Redonda 12 8 ($s.Width - 24) ($s.Height - 18) 10
+    $g.FillPath((Pincel $cPanel), $r)
+    $lp = New-Object System.Drawing.Pen($cBorde, 1); $g.DrawPath($lp, $r); $lp.Dispose(); $r.Dispose()
+    $cy = [int]($s.Height / 2) - 1
+    $g.FillEllipse((Pincel $cVerde), 26, ($cy - 4), 8, 8)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Todo se puede deshacer', $fNegrita, (New-Object System.Drawing.Point(42, ($cy - 14))), $cTexto, [System.Windows.Forms.TextFormatFlags]'NoPrefix')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Cada cambio se vuelve atrás', $fChica, (New-Object System.Drawing.Point(42, ($cy + 2))), $cTexto2, [System.Windows.Forms.TextFormatFlags]'NoPrefix')
+})
+$lateral.Controls.Add($pieLateral)
+$menuBox.SendToBack()
+$pieLateral.BringToFront()
 
 $fIconoGrande = $fNormal
 if ($fIconos) { $fIconoGrande = New-Object System.Drawing.Font('Segoe MDL2 Assets', 20) }
 $xm = 16
 foreach ($par in $menu) {
     $n = $par[0]
+    if ($n -like '#*') { continue }
     $it = New-Object System.Windows.Forms.Panel
     $it.Size = New-Object System.Drawing.Size(112, 80)
     $it.Location = New-Object System.Drawing.Point($xm, 6)
@@ -3255,9 +3332,12 @@ $actividad.Controls.Add($cabezaAct)
 
 function Log-Pantalla([string]$t) { Lista-Log $txtLog $t; Lista-AlFinal $txtLog }
 
+function Estado-Visible {
+    $estadoBar.Visible = ($form.ClientSize.Height -ge 760 -and $script:SeccionActual -ne 'Inicio')
+}
 function Ajustar-Tamanos {
     $resto = $form.ClientSize.Width
-    $estadoBar.Visible = ($form.ClientSize.Height -ge 760)
+    Estado-Visible
     if ($lateral.Visible) { Ubicar-Menu }
     $actividad.Width = [Math]::Max(285, [int]($resto * 0.31))
     $ancho = $actividad.Width - $actividad.Padding.Left - $actividad.Padding.Right
@@ -3605,6 +3685,206 @@ function Inter-Ajuste($sub, [int]$y, [string]$k, [string]$titulo, [string]$desc)
 # ==========================================================
 #   SECCIÓN: Inicio
 # ==========================================================
+
+# ==========================================================
+#   Pantalla de Inicio (tablero con el estado del equipo)
+# ==========================================================
+function New-Donut([string]$tit, $col) {
+    $p = New-Object System.Windows.Forms.Panel
+    $p.BackColor = $cPanel
+    $p.Tag = @{ Pct = 0; Col = $col; Tit = $tit; Val = '-'; Sub = '' }
+    Doble-Buffer $p
+    $p.Add_Paint({
+        param($s, $e)
+        try {
+            $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+            Pintar-Tarjeta $s $g
+            $t = $s.Tag
+            $bx = 16; $by = [int](($s.Height - 72) / 2); $d = 72; $gr = 7
+            $penBg = New-Object System.Drawing.Pen($cPanel2, $gr)
+            $g.DrawEllipse($penBg, ($bx + $gr / 2), ($by + $gr / 2), ($d - $gr), ($d - $gr)); $penBg.Dispose()
+            $pct = [Math]::Max(0, [Math]::Min(100, [int]$t.Pct))
+            if ($pct -gt 0) {
+                $penFg = New-Object System.Drawing.Pen($t.Col, $gr)
+                $penFg.StartCap = 'Round'; $penFg.EndCap = 'Round'
+                $g.DrawArc($penFg, ($bx + $gr / 2), ($by + $gr / 2), ($d - $gr), ($d - $gr), -90, (360.0 * $pct / 100.0)); $penFg.Dispose()
+            }
+            $fl = [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix'
+            [System.Windows.Forms.TextRenderer]::DrawText($g, ([string]$pct + '%'), $fNegrita, (New-Object System.Drawing.Rectangle($bx, $by, $d, $d)), $cTexto, $fl)
+            $tx = $bx + $d + 14
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Tit, $fChica, (New-Object System.Drawing.Point($tx, ($by + 6))), (Aclarar $cTexto2 -20), [System.Windows.Forms.TextFormatFlags]'NoPrefix')
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Val, $fNegrita, (New-Object System.Drawing.Rectangle($tx, ($by + 24), ($s.Width - $tx - 10), 22)), $cTexto, [System.Windows.Forms.TextFormatFlags]'NoPrefix, EndEllipsis')
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Sub, $fChica, (New-Object System.Drawing.Point($tx, ($by + 46))), $cTexto2, [System.Windows.Forms.TextFormatFlags]'NoPrefix')
+        } catch {}
+    })
+    return $p
+}
+
+$secInicio = New-Object System.Windows.Forms.Panel
+$secInicio.Dock = 'Fill'
+$secInicio.BackColor = $cFondo
+$secInicio.Visible = $false
+Doble-Buffer $secInicio
+$secInicio.Add_Paint({
+    param($s, $e)
+    $r = New-Object System.Drawing.RectangleF(0, 0, 10, [Math]::Max(1, $s.Height))
+    $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, (Aclarar $cFondo 5), (Aclarar $cFondo -4), [single]90)
+    $e.Graphics.FillRectangle($grad, 0, 0, $s.Width, $s.Height); $grad.Dispose()
+})
+$opciones.Controls.Add($secInicio)
+$secciones['Inicio'] = $secInicio
+
+$lblSaludo = New-Texto 'Hola' 28 16 600 38 $fTitulo $cTexto
+$secInicio.Controls.Add($lblSaludo)
+$lblSaludoSub = New-Texto '' 28 56 700 22 $fDesc $cTexto2
+$secInicio.Controls.Add($lblSaludoSub)
+
+$script:donCpu = New-Donut 'PROCESADOR' $cVerde
+$script:donMem = New-Donut 'MEMORIA' $cViol
+$script:donDisco = New-Donut 'DISCO' $cAmarillo
+foreach ($dn in @($script:donCpu, $script:donMem, $script:donDisco)) { $secInicio.Controls.Add($dn) }
+
+# Tarjeta "Tu equipo"
+$cardEquipo = New-Object System.Windows.Forms.Panel
+$cardEquipo.BackColor = $cPanel
+Doble-Buffer $cardEquipo
+$cardEquipo.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
+$secInicio.Controls.Add($cardEquipo)
+$cardEquipo.Controls.Add((New-Texto 'Tu equipo' 18 14 300 24 $fSub $cTexto))
+$script:specVal = @{}
+$yy = 46
+foreach ($kk in @('Procesador', 'Memoria', 'Placa de video', 'Sistema')) {
+    $sep = New-Object System.Windows.Forms.Panel
+    $sep.SetBounds(18, $yy, 100, 1); $sep.BackColor = (Aclarar $cPanel 14)
+    $sep.Anchor = 'Top, Left, Right'
+    $cardEquipo.Controls.Add($sep)
+    $lk = New-Texto $kk 18 ($yy + 8) 160 20 $fDesc $cTexto2
+    $cardEquipo.Controls.Add($lk)
+    $lv = New-Texto '-' 150 ($yy + 8) 150 20 $fDesc $cTexto
+    $lv.TextAlign = 'MiddleRight'; $lv.Anchor = 'Top, Right'
+    $cardEquipo.Controls.Add($lv)
+    $script:specVal[$kk] = $lv
+    $yy += 34
+}
+
+# Tarjeta "Lo que más consume ahora"
+$cardConsume = New-Object System.Windows.Forms.Panel
+$cardConsume.BackColor = $cPanel
+Doble-Buffer $cardConsume
+$cardConsume.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
+$secInicio.Controls.Add($cardConsume)
+$cardConsume.Controls.Add((New-Texto 'Lo que más consume ahora' 18 14 360 24 $fSub $cTexto))
+$cabMem = New-Texto 'MEMORIA' 18 40 200 16 $fChica $cTexto2
+$cabMem.TextAlign = 'MiddleRight'; $cabMem.Anchor = 'Top, Right'
+$cardConsume.Controls.Add($cabMem)
+$script:procRows = @()
+$yy = 62
+for ($k = 0; $k -lt 6; $k++) {
+    $row = New-Object System.Windows.Forms.Panel
+    $row.SetBounds(16, $yy, 200, 32); $row.BackColor = $cPanel
+    $row.Anchor = 'Top, Left, Right'
+    $ic = New-Object System.Windows.Forms.Panel
+    $ic.SetBounds(2, 4, 24, 24); $ic.BackColor = $cPanel2
+    Doble-Buffer $ic
+    $ic.Add_Paint({ param($s, $e)
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+        $r = Ruta-Redonda 0 0 23 23 6; $g.FillPath((Pincel $s.Tag.Col), $r); $r.Dispose()
+        [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$s.Tag.L, $fNegrita, (New-Object System.Drawing.Rectangle(0, 0, 24, 24)), (Texto-Sobre $s.Tag.Col), [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix')
+    })
+    $ic.Tag = @{ Col = $cAcento; L = '' }
+    $row.Controls.Add($ic)
+    $nm = New-Texto '' 36 0 200 32 $fDesc $cTexto
+    $nm.TextAlign = 'MiddleLeft'
+    $row.Controls.Add($nm)
+    $mm = New-Texto '' 0 0 110 32 $fDesc $cTexto2
+    $mm.TextAlign = 'MiddleRight'; $mm.Anchor = 'Top, Right'; $mm.Left = $row.Width - 112
+    $row.Controls.Add($mm)
+    $cardConsume.Controls.Add($row)
+    $script:procRows += , @{ Row = $row; Ico = $ic; Nom = $nm; Mem = $mm }
+    $yy += 34
+}
+
+function Saludo-Hora {
+    $h = (Get-Date).Hour
+    if ($h -lt 6) { return 'Buenas noches' }
+    if ($h -lt 13) { return 'Buenos días' }
+    if ($h -lt 20) { return 'Buenas tardes' }
+    return 'Buenas noches'
+}
+$script:ColoresProc = @([System.Drawing.Color]::FromArgb(37, 99, 235), [System.Drawing.Color]::FromArgb(22, 163, 74), [System.Drawing.Color]::FromArgb(217, 70, 239), [System.Drawing.Color]::FromArgb(234, 88, 12), [System.Drawing.Color]::FromArgb(14, 165, 233), [System.Drawing.Color]::FromArgb(100, 116, 139))
+
+function Lay-Inicio {
+    $W = $secInicio.ClientSize.Width
+    $H = $secInicio.ClientSize.Height
+    if ($W -lt 60) { return }
+    $pad = 28; $gap = 14
+    $lblSaludo.Width = $W - 2 * $pad
+    $lblSaludoSub.Width = $W - 2 * $pad
+    $y0 = 92
+    $dw = [int](($W - 2 * $pad - 2 * $gap) / 3)
+    $script:donCpu.SetBounds($pad, $y0, $dw, 104)
+    $script:donMem.SetBounds(($pad + $dw + $gap), $y0, $dw, 104)
+    $script:donDisco.SetBounds(($pad + 2 * ($dw + $gap)), $y0, ($W - 2 * $pad - 2 * ($dw + $gap)), 104)
+    $y1 = $y0 + 104 + $gap
+    $ch = [Math]::Max(180, $H - $y1 - 16)
+    $cwL = [int](($W - 2 * $pad - $gap) * 0.42)
+    $cwR = $W - 2 * $pad - $gap - $cwL
+    $cardEquipo.SetBounds($pad, $y1, $cwL, $ch)
+    $cardConsume.SetBounds(($pad + $cwL + $gap), $y1, $cwR, $ch)
+}
+$secInicio.Add_Resize({ Lay-Inicio })
+
+function Llenar-Inicio($d) {
+    if (-not $script:donCpu) { return }
+    $lblSaludo.Text = Saludo-Hora
+    $subt = ''
+    if ($d.OSNAME) { $subt = [string]$d.OSNAME }
+    if ($d.UP) { if ($subt) { $subt += '   -   ' }; $subt += 'encendida hace ' + (Formato-Duracion $d.UP) }
+    $lblSaludoSub.Text = $subt
+    if ($null -ne $d.CPU) {
+        $script:donCpu.Tag.Pct = [int]$d.CPU
+        $cn = [string]$d.CPUNAME; if ($cn.Length -gt 26) { $cn = $cn.Substring(0, 26) }
+        $script:donCpu.Tag.Val = $cn
+        if ($d.NUCLEOS) { $script:donCpu.Tag.Sub = [string]$d.NUCLEOS + ' núcleos' }
+        $script:donCpu.Invalidate()
+    }
+    if ($d.MEMTOTAL) {
+        $usado = $d.MEMTOTAL - $d.MEMLIBRE
+        $script:donMem.Tag.Pct = [int](100 * $usado / $d.MEMTOTAL)
+        $script:donMem.Tag.Val = (Tamano $usado) + ' de ' + (Tamano $d.MEMTOTAL)
+        $script:donMem.Tag.Sub = (Tamano $d.MEMLIBRE) + ' libres'
+        $script:donMem.Invalidate()
+    }
+    if ($d.DISCOT) {
+        $usadoD = $d.DISCOT - $d.DISCO
+        $script:donDisco.Tag.Pct = [int](100 * $usadoD / $d.DISCOT)
+        $script:donDisco.Tag.Val = (Tamano $d.DISCO) + ' libres'
+        $script:donDisco.Tag.Sub = 'de ' + (Tamano $d.DISCOT)
+        $script:donDisco.Invalidate()
+    }
+    if ($d.CPUNAME) { $script:specVal['Procesador'].Text = [string]$d.CPUNAME }
+    if ($d.MEMTOTAL) { $script:specVal['Memoria'].Text = [string][Math]::Round($d.MEMTOTAL / 1GB) + ' GB' }
+    if ($d.GPUNAME) { $script:specVal['Placa de video'].Text = [string]$d.GPUNAME }
+    if ($d.OSNAME) { $script:specVal['Sistema'].Text = [string]$d.OSNAME }
+    if ($d.TOP) {
+        $top = @($d.TOP)
+        for ($k = 0; $k -lt $script:procRows.Count; $k++) {
+            $r = $script:procRows[$k]
+            if ($k -lt $top.Count) {
+                $it = $top[$k]
+                $nom = [string]$it.N
+                $r.Row.Visible = $true
+                $r.Nom.Text = $nom
+                $r.Mem.Text = (Tamano ([double]$it.Mem))
+                $ini = 'A'; if ($nom.Length -ge 1) { $ini = $nom.Substring(0, 1).ToUpper() }
+                $r.Ico.Tag = @{ Col = $script:ColoresProc[$k % $script:ColoresProc.Count]; L = $ini }
+                $r.Ico.Invalidate()
+            } else { $r.Row.Visible = $false }
+        }
+    }
+}
+
+
 $sInicio = Nueva-Seccion 'Resumen' 'Resumen' 'Optimizá la PC con un solo botón y mirá todo lo que cambiaste.'
 $pestInicio = New-Pestanas $sInicio 70 @('Optimizar', 'Puntaje', 'Cambios activos', 'Historial')
 $sub = $pestInicio.Paneles['Optimizar']
@@ -4307,6 +4587,9 @@ function Mostrar-Seccion([string]$nombre) {
     Cerrar-Menu
     $script:SeccionActual = $nombre
     foreach ($k in $secciones.Keys) { $secciones[$k].Visible = ($k -eq $nombre) }
+    Estado-Visible
+    $actividad.Visible = ($nombre -ne 'Inicio')
+    $arriba.Visible = ($nombre -ne 'Inicio')
     foreach ($k in $botonesMenu.Keys) {
         $m = $botonesMenu[$k]
         if ($k -eq $nombre) { $m.T.ForeColor = $cTexto; $m.I.ForeColor = $cAcentoSuave } else { $m.T.ForeColor = $cTexto2; $m.I.ForeColor = $cTexto2 }
@@ -4318,6 +4601,7 @@ function Mostrar-Seccion([string]$nombre) {
     }
     Aplicar-Layout
     switch ($nombre) {
+        'Inicio' { Lay-Inicio; Llenar-Estado }
         'Resumen' { Llenar-Historial }
         'Rendimiento' { Auto-Cargar $pestVel.Actual }
         'Limpieza' { Auto-Cargar $pestLim.Actual }
@@ -4390,6 +4674,7 @@ $script:FirmaCambios = $null
 function Llenar-Estado {
     $d = $Sync.EstadoVivo
     if (-not $d) { return }
+    Llenar-Inicio $d
     if ($null -ne $d.CPU) { $tarjetas['Procesador'].Text = [string]$d.CPU + '% en uso' }
     if ($d.MEMTOTAL) { $tarjetas['Memoria libre'].Text = (Tamano $d.MEMLIBRE) }
     if ($d.DISCO) { $tarjetas['Disco C libre'].Text = (Tamano $d.DISCO) }
@@ -5561,7 +5846,8 @@ $form.Add_Shown({
     Mostrar-EstadoClave
     $lblConexion.Text = '●  Abierto como administrador'
     $lblConexion.ForeColor = $cVerde
-    Mostrar-Seccion 'Resumen'
+    Mostrar-Seccion 'Inicio'
+    Menu-Scroll 0
     Ajustar-Tamanos
     Pomo-Reiniciar
     Revisar-ConcGuardada
@@ -5917,7 +6203,7 @@ foreach ($e in $script:Layout) {
     if ($e.Abajo -gt 0) { $e.Abajo = [int][Math]::Round($e.Abajo * $script:Esc) }
     if ($e.Llenar -gt 0) { $e.Llenar = [int][Math]::Round($e.Llenar * $script:Esc) }
 }
-foreach ($s in @($secciones.Values)) { Compactar-Hijos $s }
+foreach ($kk in @($secciones.Keys)) { if ($kk -eq 'Inicio') { continue }; Compactar-Hijos $secciones[$kk] }
 $opciones.Padding = New-Object System.Windows.Forms.Padding(18, 12, 16, 10)
 
 # ==========================================================

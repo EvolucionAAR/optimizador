@@ -1,2 +1,3 @@
-- Diseño nuevo: menú lateral fijo con las secciones agrupadas
-- Pantalla de Inicio con el estado del equipo (procesador, memoria, disco)
+- El tablero (saludo y estado) ahora es la primera pantalla de Resumen
+- La casita de arriba vuelve al inicio; se quitó "Cambiar de equipo"
+- Dice "Optimizador - PC" o "- Celular"

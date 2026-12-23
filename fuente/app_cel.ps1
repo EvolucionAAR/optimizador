@@ -2025,7 +2025,23 @@ function Pintar-Boton($s, $g) {
         $txtCol = $cTexto
     }
     $ruta.Dispose()
-    [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $s.Font, (New-Object System.Drawing.Rectangle(6, 0, ($w - 12), $h)), $txtCol, [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, EndEllipsis, NoPrefix, SingleLine')
+    $avail = $w - 12
+    $font = $s.Font
+    if ($avail -gt 24 -and [System.Windows.Forms.TextRenderer]::MeasureText($g, $s.Text, $font, (New-Object System.Drawing.Size([int]$avail, $h)), [System.Windows.Forms.TextFormatFlags]'SingleLine').Width -gt $avail) {
+        $key = [string]$s.Text + '|' + $avail
+        if ($st.FitKey -ne $key) {
+            $st.FitKey = $key
+            $ff = $null
+            for ($fs = $font.Size - 0.5; $fs -ge 7.5; $fs -= 0.5) {
+                $cand = New-Object System.Drawing.Font($font.FontFamily, [single]$fs, $font.Style)
+                if ([System.Windows.Forms.TextRenderer]::MeasureText($g, $s.Text, $cand, (New-Object System.Drawing.Size([int]$avail, $h)), [System.Windows.Forms.TextFormatFlags]'SingleLine').Width -le $avail) { $ff = $cand; break }
+                $cand.Dispose()
+            }
+            $st.FitFont = $ff
+        }
+        if ($st.FitFont) { $font = $st.FitFont }
+    } else { $st.FitKey = $null }
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $font, (New-Object System.Drawing.Rectangle(6, 0, ($w - 12), $h)), $txtCol, [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, EndEllipsis, NoPrefix, SingleLine')
 }
 
 # Tarjeta redondeada con metal mate oscuro (fondo de cada fila)
@@ -2568,22 +2584,22 @@ $logo.Add_Paint({
     Pintar-Metal $g $ruta 28 44 $cAcento 22
     $ruta.Dispose()
     $ic = 'OC'; $fi = $fNegrita
-    if ($fIconos) { $ic = [string][char]0xE8EA; $fi = $fIconos }
-    [System.Windows.Forms.TextRenderer]::DrawText($g, $ic, $fi, (New-Object System.Drawing.Rectangle(20, 28, 44, 44)), (Texto-Sobre $cAcento), [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, NoPrefix')
-    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Optimizador', $fSub, (New-Object System.Drawing.Point(74, 30)), $cTexto)
-    [System.Windows.Forms.TextRenderer]::DrawText($g, 'de Celular', $fDesc, (New-Object System.Drawing.Point(75, 52)), $cAcentoSuave)
+    if ($fIconos) { $ic = [string][char]0xE80F; $fi = $fIconos }
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $ic, $fi, (New-Object System.Drawing.Rectangle(20, 26, 44, 44)), (Texto-Sobre $cAcento), [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, NoPrefix')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Optimizador', $fSub, (New-Object System.Drawing.Point(74, 28)), $cTexto)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, '- Celular', $fDesc, (New-Object System.Drawing.Point(75, 50)), $cAcentoSuave)
 })
+$logo.Cursor = [System.Windows.Forms.Cursors]::Hand
+$logo.Add_Click({ if ($script:VolverInicio) { & $script:VolverInicio } })
 
 $menu = @(
-    @('#GENERAL', 0), @('Inicio', 0xE80F), @('Resumen', 0xE9D9), @('Velocidad', 0xE945), @('Batería', 0xEBA7),
+    @('#GENERAL', 0), @('Resumen', 0xE9D9), @('Velocidad', 0xE945), @('Batería', 0xEBA7),
     @('#MANTENIMIENTO', 0), @('Apps', 0xE71D), @('Espacio', 0xEDA2), @('Herramientas', 0xE90F),
     @('#TU DÍA', 0), @('Productividad', 0xE823),
-    @('#PERSONALIZACIÓN', 0), @('Apariencia', 0xE790),
-    @('#EQUIPO', 0), @('Cambiar de equipo', 0xE80F)
+    @('#PERSONALIZACIÓN', 0), @('Apariencia', 0xE790)
 )
 function Elegir-Menu([string]$n) {
     if ($n -like '#*') { return }
-    if ($n -eq 'Cambiar de equipo') { if ($script:VolverInicio) { & $script:VolverInicio }; return }
     if ($n -eq 'Apariencia') { Abrir-Apariencia; return }
     Mostrar-Seccion $n
 }
@@ -2768,8 +2784,13 @@ $actividad.Controls.Add($cabezaAct)
 
 function Log-Pantalla([string]$t) { Lista-Log $txtLog $t; Lista-AlFinal $txtLog }
 
+function On-Dash { return ($script:SeccionActual -eq 'Resumen' -and $pestInicio -and $pestInicio.Actual -eq 'Estado') }
 function Estado-Visible {
-    $estadoBar.Visible = ($form.ClientSize.Height -ge 760 -and $script:SeccionActual -ne 'Inicio')
+    $estadoBar.Visible = ($form.ClientSize.Height -ge 760 -and -not (On-Dash))
+}
+function Ajustar-Derecha {
+    $actividad.Visible = -not (On-Dash)
+    Estado-Visible
 }
 function Ajustar-Tamanos {
     $resto = $form.ClientSize.Width
@@ -3136,8 +3157,8 @@ $secInicio.Add_Paint({
     $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, (Aclarar $cFondo 5), (Aclarar $cFondo -4), [single]90)
     $e.Graphics.FillRectangle($grad, 0, 0, $s.Width, $s.Height); $grad.Dispose()
 })
-$opciones.Controls.Add($secInicio)
-$secciones['Inicio'] = $secInicio
+$secInicio.Visible = $true
+$script:secDash = $secInicio
 
 $lblSaludo = New-Texto 'Hola' 28 16 600 38 $fTitulo $cTexto
 $secInicio.Controls.Add($lblSaludo)
@@ -3224,7 +3245,10 @@ function Llenar-Inicio($d) {
 
 
 $sInicio = Nueva-Seccion 'Resumen' 'Resumen' 'Optimizá el celular con un solo botón y mirá todo lo que mejoró.'
-$pestInicio = New-Pestanas $sInicio 70 @('Optimizar', 'Cambios activos', 'Historial')
+$pestInicio = New-Pestanas $sInicio 70 @('Estado', 'Optimizar', 'Cambios activos', 'Historial')
+$secInicio.Dock = 'Fill'
+$pestInicio.Paneles['Estado'].Controls.Add($secInicio)
+$pestInicio.AlCambiar = { param($n) if ($n -eq 'Historial') { Llenar-Historial }; if ($n -eq 'Estado') { Lay-Inicio; Llenar-Estado }; Ajustar-Derecha }
 $sub = $pestInicio.Paneles['Optimizar']
 $btnCompleta = New-Boton 'OPTIMIZAR TODO' 400 58 $true
 $btnCompleta.Font = $fSub
@@ -3620,9 +3644,7 @@ function Mostrar-Seccion([string]$nombre) {
     Cerrar-Menu
     $script:SeccionActual = $nombre
     foreach ($k in $secciones.Keys) { $secciones[$k].Visible = ($k -eq $nombre) }
-    Estado-Visible
-    $actividad.Visible = ($nombre -ne 'Inicio')
-    $arriba.Visible = ($nombre -ne 'Inicio')
+    Ajustar-Derecha
     foreach ($k in $botonesMenu.Keys) {
         $m = $botonesMenu[$k]
         if ($k -eq $nombre) { $m.T.ForeColor = $cTexto; $m.I.ForeColor = $cAcentoSuave }
@@ -3631,13 +3653,12 @@ function Mostrar-Seccion([string]$nombre) {
     }
     Aplicar-Layout
     switch ($nombre) {
-        'Inicio' { Lay-Inicio; Llenar-Estado }
         'Apps' { Auto-CargarApps $pestApps.Actual }
         'Velocidad' { Auto-CargarApps $pestVel.Actual }
         'Batería' { Auto-CargarApps $pestBat.Actual }
         'Espacio' { Auto-CargarApps $pestEsp.Actual }
         'Productividad' { Auto-CargarApps $pestProd.Actual }
-        'Resumen' { Llenar-Historial }
+        'Resumen' { Lay-Inicio; Llenar-Estado; Llenar-Historial }
     }
 }
 
@@ -4956,7 +4977,7 @@ $form.Add_Shown({
     if ($script:Datos.Auto) { Segmentos-Marcar $segAuto 'si' } else { Segmentos-Marcar $segAuto 'no' }
     $txtNext.Text = $script:Datos.NextId
     if ($script:Datos.Tema -and @('Violeta', 'Azul') -notcontains $script:Datos.Tema) { Aplicar-Tema $script:Datos.Tema }
-    Mostrar-Seccion 'Inicio'
+    Mostrar-Seccion 'Resumen'
     Menu-Scroll 0
     Ajustar-Tamanos
     $reloj.Start()
@@ -5077,6 +5098,7 @@ function Dentro-Opciones($c) { $p = $c.Parent; while ($p) { if ($p -eq $opciones
 function Compactar-Hijos($padre) {
     $f = $script:Esc
     foreach ($c in @($padre.Controls)) {
+        if ($c -eq $script:secDash) { continue }
         $h = $c.Height
         if ($c -is [System.Windows.Forms.TextBox] -or $h -le 32) {
             $c.Top = [Math]::Max(0, [int][Math]::Round(($c.Top + $h / 2) * $f - $h / 2))

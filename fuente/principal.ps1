@@ -1,4 +1,4 @@
-﻿# ==========================================================
+# ==========================================================
 #   OPTIMIZADOR (PC + Celular)
 #   Pantalla de inicio con dos tarjetas: PC y Celular.
 #   Cada programa se carga recién cuando entrás (arranque más rápido).

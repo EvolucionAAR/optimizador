@@ -1,6 +1,7 @@
 import base64,sys,subprocess,zipfile,os
 ver=sys.argv[1]
-s=open('principal.ps1',encoding='utf-8').read().replace('##VERSION##',ver)
+# utf-8-sig: si el archivo trae la marca invisible al principio, se saca (si no, quedaba doble y Windows no lo abría)
+s=open('principal.ps1',encoding='utf-8-sig').read().replace('##VERSION##',ver)
 def b(p,binario=False):
     data=open(p,'rb').read()
     if not binario: data=data.decode('utf-8-sig').encode('utf-8')

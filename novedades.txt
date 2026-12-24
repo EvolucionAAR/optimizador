@@ -1,5 +1,4 @@
+- Arreglado: la 1.2.3 y la 1.2.4 no abrían (error al iniciar)
 - Lo que más consume: botones para liberar memoria o cerrar cada programa
-- Ya no se cortan los textos del Estado (Tu equipo, consumo y pestañas)
+- Ya no se cortan los textos del Estado
 - Más liviano: no revisa la PC mientras jugás con el programa atrás
-- Se abre sin cuadros a medio dibujar
-- Editor: EvolucionAAR

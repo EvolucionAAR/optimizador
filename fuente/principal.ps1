@@ -1,4 +1,4 @@
-# ==========================================================
+﻿# ==========================================================
 #   OPTIMIZADOR (PC + Celular)
 #   Pantalla de inicio con dos tarjetas: PC y Celular.
 #   Cada programa se carga recién cuando entrás (arranque más rápido).
@@ -283,7 +283,12 @@ function Cambiar-Ventana($de, $a) {
         $a.WindowState = 'Normal'
         $a.Bounds = New-Object System.Drawing.Rectangle($x, $y, $tam.Width, $tam.Height)
     }
+    # La ventana se arma invisible y aparece recién cuando está lista (sin cuadros a medio dibujar)
+    $a.Opacity = 0
     $a.Show()
+    $a.Refresh()
+    [System.Windows.Forms.Application]::DoEvents()
+    $a.Opacity = 1
     $a.Activate()
     $de.Hide()
 }

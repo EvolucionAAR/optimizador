@@ -1,4 +1,4 @@
-# ==========================================================
+﻿# ==========================================================
 #   OPTIMIZADOR DE PC
 #   Se abre con "Abrir_Optimizador_PC.bat" (pide permiso de administrador)
 # ==========================================================
@@ -2858,7 +2858,7 @@ function Segmentos-Textos($g, $textos) {
 }
 
 function New-Pestanas($sec, [int]$y, [string[]]$nombres) {
-    $p = @{ Botones = @{}; Paneles = @{}; Actual = $null; AlCambiar = $null }
+    $p = @{ Botones = @{}; Paneles = @{}; Actual = $null; AlCambiar = $null; Orden = $nombres }
     $linea = New-Object System.Windows.Forms.Panel
     $linea.Location = New-Object System.Drawing.Point(0, ($y + 41))
     $linea.Size = New-Object System.Drawing.Size(300, 1)
@@ -2905,6 +2905,21 @@ function New-Pestanas($sec, [int]$y, [string[]]$nombres) {
     Pestana-Mostrar $p $nombres[0] $true
     return $p
 }
+# Cambia el texto de una pestaña y acomoda el ancho de todas, para que nunca se corte en dos líneas
+function Pestana-Texto($p, [string]$n, [string]$texto) {
+    $b = $p.Botones[$n]
+    if (-not $b -or $b.Text -eq $texto) { return }
+    $b.Text = $texto
+    $x = $p.Botones[$p.Orden[0]].Left
+    foreach ($k in $p.Orden) {
+        $bb = $p.Botones[$k]
+        $bb.Width = [System.Windows.Forms.TextRenderer]::MeasureText($bb.Text, $fNegrita).Width + 26
+        $bb.Left = $x
+        $x += $bb.Width + 4
+    }
+    if ($p.Actual) { $ba = $p.Botones[$p.Actual]; $p.Ind.Location = New-Object System.Drawing.Point($ba.Left, ($ba.Bottom - 2)); $p.Ind.Width = $ba.Width }
+}
+
 function Pestana-Mostrar($p, [string]$n, [bool]$silencio = $false) {
     foreach ($k in @($p.Paneles.Keys)) { $p.Paneles[$k].Visible = ($k -eq $n) }
     foreach ($k in @($p.Botones.Keys)) {
@@ -3735,7 +3750,9 @@ function New-Donut([string]$tit, $col) {
             [System.Windows.Forms.TextRenderer]::DrawText($g, ([string]$pct + '%'), $fNegrita, (New-Object System.Drawing.Rectangle($bx, $by, $d, $d)), $cTexto, $fl)
             $tx = $bx + $d + 14
             [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Tit, $fChica, (New-Object System.Drawing.Point($tx, ($by + 6))), (Aclarar $cTexto2 -20), [System.Windows.Forms.TextFormatFlags]'NoPrefix')
-            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Val, $fNegrita, (New-Object System.Drawing.Rectangle($tx, ($by + 24), ($s.Width - $tx - 10), 22)), $cTexto, [System.Windows.Forms.TextFormatFlags]'NoPrefix, EndEllipsis')
+            $fv = $fNegrita
+            if ([System.Windows.Forms.TextRenderer]::MeasureText([string]$t.Val, $fNegrita).Width -gt ($s.Width - $tx - 10)) { $fv = $fDesc }   # si no entra, letra un poco más chica
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Val, $fv, (New-Object System.Drawing.Rectangle($tx, ($by + 24), ($s.Width - $tx - 10), 22)), $cTexto, [System.Windows.Forms.TextFormatFlags]'NoPrefix, EndEllipsis, VerticalCenter')
             [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Sub, $fChica, (New-Object System.Drawing.Point($tx, ($by + 46))), $cTexto2, [System.Windows.Forms.TextFormatFlags]'NoPrefix')
         } catch {}
     })
@@ -3775,15 +3792,16 @@ $secInicio.Controls.Add($cardEquipo)
 $cardEquipo.Controls.Add((New-Texto 'Tu equipo' 18 14 300 24 $fSub $cTexto))
 $script:specVal = @{}
 $yy = 46
+$script:specSep = @()
 foreach ($kk in @('Procesador', 'Memoria', 'Placa de video', 'Sistema')) {
     $sep = New-Object System.Windows.Forms.Panel
     $sep.SetBounds(18, $yy, 100, 1); $sep.BackColor = (Aclarar $cPanel 14)
-    $sep.Anchor = 'Top, Left, Right'
     $cardEquipo.Controls.Add($sep)
-    $lk = New-Texto $kk 18 ($yy + 8) 160 20 $fDesc $cTexto2
+    $script:specSep += , $sep
+    $lk = New-Texto $kk 18 ($yy + 8) 130 20 $fDesc $cTexto2
     $cardEquipo.Controls.Add($lk)
     $lv = New-Texto '-' 150 ($yy + 8) 150 20 $fDesc $cTexto
-    $lv.TextAlign = 'MiddleRight'; $lv.Anchor = 'Top, Right'
+    $lv.TextAlign = 'MiddleRight'; $lv.AutoEllipsis = $true
     $cardEquipo.Controls.Add($lv)
     $script:specVal[$kk] = $lv
     $yy += 34
@@ -3796,15 +3814,16 @@ Doble-Buffer $cardConsume
 $cardConsume.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
 $secInicio.Controls.Add($cardConsume)
 $cardConsume.Controls.Add((New-Texto 'Lo que más consume ahora' 18 14 360 24 $fSub $cTexto))
-$cabMem = New-Texto 'MEMORIA' 18 40 200 16 $fChica $cTexto2
-$cabMem.TextAlign = 'MiddleRight'; $cabMem.Anchor = 'Top, Right'
+$cabMem = New-Texto 'MEMORIA' 18 40 90 16 $fChica $cTexto2
+$cabMem.TextAlign = 'MiddleRight'
 $cardConsume.Controls.Add($cabMem)
+$notaConsume = New-Texto 'Liberar: suelta memoria sin cerrar.  Cerrar: lo cierra (guardá antes).' 18 40 300 16 $fChica $cTexto2
+$cardConsume.Controls.Add($notaConsume)
 $script:procRows = @()
 $yy = 62
 for ($k = 0; $k -lt 6; $k++) {
     $row = New-Object System.Windows.Forms.Panel
     $row.SetBounds(16, $yy, 200, 32); $row.BackColor = $cPanel
-    $row.Anchor = 'Top, Left, Right'
     $ic = New-Object System.Windows.Forms.Panel
     $ic.SetBounds(2, 4, 24, 24); $ic.BackColor = $cPanel2
     Doble-Buffer $ic
@@ -3815,15 +3834,70 @@ for ($k = 0; $k -lt 6; $k++) {
     })
     $ic.Tag = @{ Col = $cAcento; L = '' }
     $row.Controls.Add($ic)
-    $nm = New-Texto '' 36 0 200 32 $fDesc $cTexto
-    $nm.TextAlign = 'MiddleLeft'
+    # Nombre en una sola línea (si no entra, termina en "...")
+    $nm = New-Texto '' 36 6 200 20 $fDesc $cTexto
+    $nm.TextAlign = 'MiddleLeft'; $nm.AutoEllipsis = $true
     $row.Controls.Add($nm)
-    $mm = New-Texto '' 0 0 110 32 $fDesc $cTexto2
-    $mm.TextAlign = 'MiddleRight'; $mm.Anchor = 'Top, Right'; $mm.Left = $row.Width - 112
+    $mm = New-Texto '' 0 6 80 20 $fDesc $cTexto2
+    $mm.TextAlign = 'MiddleRight'
     $row.Controls.Add($mm)
+    # Opciones de cada programa
+    $bLib = New-Boton 'Liberar' 70 26
+    $bLib.Font = $fChica
+    $bLib.Tag = $k
+    $bLib.Add_Click({ $it = $script:procRows[$this.Tag].Item; if ($it) { Liberar-Programa $it } })
+    $row.Controls.Add($bLib)
+    $bCer = New-Boton 'Cerrar' 66 26
+    $bCer.Font = $fChica
+    $bCer.Tag = $k
+    $bCer.Add_Click({ $it = $script:procRows[$this.Tag].Item; if ($it) { Cerrar-Programa $it } })
+    $row.Controls.Add($bCer)
+    $sis = New-Texto 'Windows' 0 6 66 20 $fChica $cTexto2
+    $sis.TextAlign = 'MiddleCenter'
+    $row.Controls.Add($sis)
     $cardConsume.Controls.Add($row)
-    $script:procRows += , @{ Row = $row; Ico = $ic; Nom = $nm; Mem = $mm }
+    $script:procRows += , @{ Row = $row; Ico = $ic; Nom = $nm; Mem = $mm; Lib = $bLib; Cer = $bCer; Sis = $sis; Item = $null }
     $yy += 34
+}
+
+# Ubica cada fila según el ancho de la tarjeta
+function Lay-Consume {
+    $w = $cardConsume.ClientSize.Width
+    $rw = $w - 32
+    $angosta = $rw -lt 440   # ventana chica: solo "Cerrar", para que el nombre tenga lugar
+    $cabMem.Left = $w - 18 - 90 - $(if ($angosta) { 74 } else { 146 })
+    $notaConsume.Visible = -not $angosta
+    $notaConsume.Width = [Math]::Max(50, $cabMem.Left - 24)
+    foreach ($r in $script:procRows) {
+        $r.Row.Width = $rw
+        $r.Cer.Location = New-Object System.Drawing.Point(($rw - 2 - 66), 3)
+        $r.Sis.Location = New-Object System.Drawing.Point(($rw - 2 - 66), 6)
+        $r.Lib.Location = New-Object System.Drawing.Point(($rw - 2 - 66 - 6 - 70), 3)
+        $r.Lib.Visible = -not $angosta
+        if ($angosta) { $r.Mem.Left = $r.Cer.Left - 8 - 80 } else { $r.Mem.Left = $r.Lib.Left - 8 - 80 }
+        $r.Nom.Width = [Math]::Max(40, $r.Mem.Left - 36 - 6)
+    }
+}
+
+# Opciones: liberar memoria de un programa (sin cerrarlo) o cerrarlo
+$tLiberarUno = {
+    Log ''
+    Paso ('Liberando memoria de ' + $Arg.N) 30
+    if (-not ('MemAyuda' -as [type])) {
+        Add-Type 'using System; using System.Runtime.InteropServices; public static class MemAyuda { [DllImport("psapi.dll")] public static extern bool EmptyWorkingSet(IntPtr h); }'
+    }
+    $antes = [double](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1KB
+    foreach ($p in @(Get-Process -Name $Arg.N -ErrorAction SilentlyContinue)) { try { [void][MemAyuda]::EmptyWorkingSet($p.Handle) } catch {} }
+    Start-Sleep -Milliseconds 800
+    $despues = [double](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1KB
+    $g = [Math]::Max(0, $despues - $antes)
+    Log ('   ' + $Arg.N + ': se liberaron ' + (Tamano $g) + ' de memoria sin cerrarlo.')
+    Paso ('Listo! ' + (Tamano $g) + ' liberados de ' + $Arg.N) 100
+}
+function Liberar-Programa($it) { $null = Iniciar-Tarea $tLiberarUno $it { Iniciar-Refresco } }
+function Cerrar-Programa($it) {
+    $script:CerrarUno = @(@{ N = $it.N; T = $it.N })
+    Mostrar-Confirmacion ('¿Cerrar ' + $it.N + '?' + "`n`n" + 'Si tenés algo sin guardar ahí, se pierde. Guardalo antes.') 'Sí, cerrar' { $null = Iniciar-Tarea $tCerrarProcesos $script:CerrarUno { Iniciar-Refresco } }
 }
 
 function Saludo-Hora {
@@ -3849,10 +3923,14 @@ function Lay-Inicio {
     $script:donDisco.SetBounds(($pad + 2 * ($dw + $gap)), $y0, ($W - 2 * $pad - 2 * ($dw + $gap)), 104)
     $y1 = $y0 + 104 + $gap
     $ch = [Math]::Max(180, $H - $y1 - 16)
-    $cwL = [int](($W - 2 * $pad - $gap) * 0.42)
+    $cwL = [int](($W - 2 * $pad - $gap) * 0.45)
     $cwR = $W - 2 * $pad - $gap - $cwL
     $cardEquipo.SetBounds($pad, $y1, $cwL, $ch)
     $cardConsume.SetBounds(($pad + $cwL + $gap), $y1, $cwR, $ch)
+    # Tu equipo: el valor ocupa todo el espacio a la derecha del nombre
+    foreach ($sp in $script:specSep) { $sp.Width = $cwL - 36 }
+    foreach ($lv in @($script:specVal.Values)) { $lv.Left = 150; $lv.Width = [Math]::Max(40, $cwL - 150 - 18) }
+    Lay-Consume
 }
 $secInicio.Add_Resize({ Lay-Inicio })
 
@@ -3865,7 +3943,7 @@ function Llenar-Inicio($d) {
     $lblSaludoSub.Text = $subt
     if ($null -ne $d.CPU) {
         $script:donCpu.Tag.Pct = [int]$d.CPU
-        $cn = [string]$d.CPUNAME; if ($cn.Length -gt 26) { $cn = $cn.Substring(0, 26) }
+        $cn = ([string]$d.CPUNAME -replace '\s+with .*$', '' -replace '\s+\d+-Core Processor$', '' -replace '\(R\)|\(TM\)', '').Trim()
         $script:donCpu.Tag.Val = $cn
         if ($d.CORES) { $script:donCpu.Tag.Sub = [string]$d.CORES + ' núcleos' }
         $script:donCpu.Invalidate()
@@ -3884,7 +3962,7 @@ function Llenar-Inicio($d) {
         $script:donDisco.Tag.Sub = 'de ' + (Tamano $d.DISCOT)
         $script:donDisco.Invalidate()
     }
-    if ($d.CPUNAME) { $script:specVal['Procesador'].Text = [string]$d.CPUNAME }
+    if ($d.CPUNAME) { $script:specVal['Procesador'].Text = ([string]$d.CPUNAME -replace '\(R\)|\(TM\)', '').Trim() }
     if ($d.MEMTOTAL) { $script:specVal['Memoria'].Text = [string][Math]::Round($d.MEMTOTAL / 1GB) + ' GB' }
     if ($d.GPUNAME) { $script:specVal['Placa de video'].Text = [string]$d.GPUNAME }
     if ($d.OSNAME) { $script:specVal['Sistema'].Text = [string]$d.OSNAME }
@@ -3901,6 +3979,10 @@ function Llenar-Inicio($d) {
                 $ini = 'A'; if ($nom.Length -ge 1) { $ini = $nom.Substring(0, 1).ToUpper() }
                 $r.Ico.Tag = @{ Col = $script:ColoresProc[$k % $script:ColoresProc.Count]; L = $ini }
                 $r.Ico.Invalidate()
+                $r.Item = @{ N = $nom }
+                # Los de Windows no se cierran (se puede romper algo): solo se les libera memoria
+                $esSis = $nom -match ('^(' + $SistemaProc + ')$') -or $nom -match '^Optimizador'
+                $r.Cer.Visible = -not $esSis; $r.Sis.Visible = $esSis
             } else { $r.Row.Visible = $false }
         }
     }
@@ -4723,7 +4805,7 @@ function Llenar-Estado {
         $items = @()
         foreach ($c in $lista) { $items += , @{ T = ($c.T + '   ·   ' + $Donde[$c.K]); E = 'Activo'; C = $cAcentoSuave; M = $marcadas.ContainsKey($c.K); D = @{ K = $c.K } } }
         Lista-Poner $listaCambios $items
-        if ($items.Count -gt 0) { $pestInicio.Botones['Cambios activos'].Text = 'Cambios activos (' + $items.Count + ')' } else { $pestInicio.Botones['Cambios activos'].Text = 'Cambios activos' }
+        if ($items.Count -gt 0) { Pestana-Texto $pestInicio 'Cambios activos' ('Cambios activos (' + $items.Count + ')') } else { Pestana-Texto $pestInicio 'Cambios activos' 'Cambios activos' }
     }
     if (-not $d.CONC -and $script:ConcActiva) { Conc-Terminada }
 }
@@ -4803,7 +4885,6 @@ $aProc.Si.Add_Click({
     $script:SelProc = $ok
     Mostrar-Confirmacion ('Se van a cerrar ' + $ok.Count + ' programas.' + "`n`n" + 'Si tenés algo sin guardar en ellos, se pierde. Guardalo antes.') 'Sí, cerrar' { $null = Iniciar-Tarea $tCerrarProcesos $script:SelProc { Cargar-Proc } }
 })
-$aProc.No.Add_Click({ Start-Process taskmgr.exe })
 
 # --- Arranque ---
 function Cargar-Arr { $null = Iniciar-Tarea $tArranque $null { Llenar-Arr } }
@@ -5810,7 +5891,11 @@ $reloj.Add_Tick({
     if ($Sync.Ocupado) { $relleno.BackColor = $cAcento }
     if ($btnCancelar.Visible -ne [bool]$Sync.Ocupado) { $btnCancelar.Visible = [bool]$Sync.Ocupado }
     Dibujar-Progreso
-    if ($form.ContainsFocus) { Revisar-HoverTarjetas }
+    # El brillo de las tarjetas solo se revisa si el mouse se movió (antes se recorrían todas cada 150 ms)
+    if ($form.ContainsFocus) {
+        $pm = [System.Windows.Forms.Control]::MousePosition
+        if ($pm -ne $script:UltimoMouse) { $script:UltimoMouse = $pm; Revisar-HoverTarjetas }
+    }
     Actualizar-Conc
     Actualizar-Pomo
     if ($script:Tarea -and $script:Tarea.H.IsCompleted) {
@@ -5842,7 +5927,8 @@ $relojLento.Interval = 5000
 $relojLento.Add_Tick({
     Contar-Uso
     Revisar-Pausas
-    if ($form.WindowState -ne 'Minimized') { Iniciar-Refresco }
+    # Revisar la PC solo mientras usás el programa: si estás jugando con él atrás, no gasta nada
+    if ($form.Visible -and $form.WindowState -ne 'Minimized' -and $form.ContainsFocus) { Iniciar-Refresco }
     if ($script:SeccionActual -eq 'Bienestar' -and $pestDes.Actual -eq 'Uso de la PC') { Llenar-Uso }
 })
 
@@ -5858,6 +5944,8 @@ $form.Add_FormClosing({
 })
 
 $form.Add_Resize({ Ajustar-Tamanos })
+# Al volver al programa, los datos se ponen al día enseguida
+$form.Add_Activated({ if ($reloj.Enabled) { Iniciar-Refresco } })
 
 $form.Add_Shown({
     Cargar-Datos

@@ -1,3 +1,5 @@
-- Ahora se abre una sola ventana (antes podían quedar dos)
-- Al actualizar, la ventana vieja se cierra sola
-- El tablero usa toda la pantalla y muestra bien los núcleos del procesador
+- Lo que más consume: botones para liberar memoria o cerrar cada programa
+- Ya no se cortan los textos del Estado (Tu equipo, consumo y pestañas)
+- Más liviano: no revisa la PC mientras jugás con el programa atrás
+- Se abre sin cuadros a medio dibujar
+- Editor: EvolucionAAR

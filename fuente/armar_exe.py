@@ -123,7 +123,7 @@ def pad4(b): return b+b'\0'*((4-len(b)%4)%4)
 def vs_string(k,v):
     val=(v+'\0').encode('utf-16-le')
     return pad4(vs_node(k,val,1,wlen=len(v)+1))
-strs=[('CompanyName','Aaron'),('FileDescription','Optimizador'),('FileVersion','2.0.0.0'),
+strs=[('CompanyName','EvolucionAAR'),('LegalCopyright','EvolucionAAR'),('FileDescription','Optimizador'),('FileVersion','2.0.0.0'),
       ('InternalName','Optimizador'),('OriginalFilename','Optimizador.exe'),
       ('ProductName','Optimizador'),('ProductVersion','2.0.0.0')]
 st=pad4(vs_node('0C0A04B0',b'',1,b''.join(vs_string(k,v) for k,v in strs)))

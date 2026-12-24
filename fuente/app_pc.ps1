@@ -3817,7 +3817,8 @@ $cardConsume.Controls.Add((New-Texto 'Lo que más consume ahora' 18 14 360 24 $f
 $cabMem = New-Texto 'MEMORIA' 18 40 90 16 $fChica $cTexto2
 $cabMem.TextAlign = 'MiddleRight'
 $cardConsume.Controls.Add($cabMem)
-$notaConsume = New-Texto 'Liberar: suelta memoria sin cerrar.  Cerrar: lo cierra (guardá antes).' 18 40 300 16 $fChica $cTexto2
+$notaConsume = New-Texto 'Liberar = sin cerrarlo  ·  Cerrar = guardá antes' 18 40 300 16 $fChica $cTexto2
+$notaConsume.AutoEllipsis = $true
 $cardConsume.Controls.Add($notaConsume)
 $script:procRows = @()
 $yy = 62
@@ -3866,8 +3867,9 @@ function Lay-Consume {
     $rw = $w - 32
     $angosta = $rw -lt 440   # ventana chica: solo "Cerrar", para que el nombre tenga lugar
     $cabMem.Left = $w - 18 - 90 - $(if ($angosta) { 74 } else { 146 })
-    $notaConsume.Visible = -not $angosta
     $notaConsume.Width = [Math]::Max(50, $cabMem.Left - 24)
+    # si la ayuda no entra completa al lado de "MEMORIA", no se muestra (nunca cortada)
+    $notaConsume.Visible = (-not $angosta) -and ([System.Windows.Forms.TextRenderer]::MeasureText($notaConsume.Text, $fChica).Width -le $notaConsume.Width)
     foreach ($r in $script:procRows) {
         $r.Row.Width = $rw
         $r.Cer.Location = New-Object System.Drawing.Point(($rw - 2 - 66), 3)

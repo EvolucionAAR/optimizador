@@ -2807,6 +2807,7 @@ function Ajustar-Tamanos {
     if ($script:DespListo) { Refrescar-Desplazables }
     if ($capa.Visible) { $capa.Size = $form.ClientSize; Centrar-Capa }
     if ($capaColor.Visible) { $capaColor.Size = $form.ClientSize; $cardColor.Left = [int](($capaColor.Width - $cardColor.Width) / 2); $cardColor.Top = [int](($capaColor.Height - $cardColor.Height) / 2) }
+    if (On-Dash) { Lay-Inicio }
 }
 
 # ==========================================================
@@ -3248,7 +3249,7 @@ $sInicio = Nueva-Seccion 'Resumen' 'Resumen' 'Optimizá el celular con un solo b
 $pestInicio = New-Pestanas $sInicio 70 @('Estado', 'Optimizar', 'Cambios activos', 'Historial')
 $secInicio.Dock = 'Fill'
 $pestInicio.Paneles['Estado'].Controls.Add($secInicio)
-$pestInicio.AlCambiar = { param($n) if ($n -eq 'Historial') { Llenar-Historial }; if ($n -eq 'Estado') { Lay-Inicio; Llenar-Estado }; Ajustar-Derecha }
+$pestInicio.AlCambiar = { param($n) Ajustar-Derecha; if ($n -eq 'Historial') { Llenar-Historial }; if ($n -eq 'Estado') { Lay-Inicio; Llenar-Estado } }
 $sub = $pestInicio.Paneles['Optimizar']
 $btnCompleta = New-Boton 'OPTIMIZAR TODO' 400 58 $true
 $btnCompleta.Font = $fSub

@@ -883,7 +883,7 @@ $tRefresco = {
         $proc = @(Get-CimInstance Win32_Processor)
         $d.CPU = [int]($proc | Measure-Object -Property LoadPercentage -Average).Average
         $d.CPUNAME = ([string]$proc[0].Name).Trim()
-        $d.NUCLEOS = [int]($proc | Measure-Object -Property NumberOfCores -Sum).Sum
+        $d.CORES = [int]($proc | Measure-Object -Property NumberOfCores -Sum).Sum
         $os = Get-CimInstance Win32_OperatingSystem
         $d.MEMLIBRE = [double]$os.FreePhysicalMemory * 1KB
         $d.MEMTOTAL = [double]$os.TotalVisibleMemorySize * 1KB
@@ -3373,6 +3373,7 @@ function Ajustar-Tamanos {
     if ($capa.Visible) { $capa.Size = $form.ClientSize; Centrar-Capa }
     if ($capaCand -and $capaCand.Visible) { $capaCand.Size = $form.ClientSize; Centrar-Cand }
     if ($capaColor.Visible) { $capaColor.Size = $form.ClientSize; $cardColor.Left = [int](($capaColor.Width - $cardColor.Width) / 2); $cardColor.Top = [int](($capaColor.Height - $cardColor.Height) / 2) }
+    if (On-Dash) { Lay-Inicio }
 }
 
 
@@ -3866,7 +3867,7 @@ function Llenar-Inicio($d) {
         $script:donCpu.Tag.Pct = [int]$d.CPU
         $cn = [string]$d.CPUNAME; if ($cn.Length -gt 26) { $cn = $cn.Substring(0, 26) }
         $script:donCpu.Tag.Val = $cn
-        if ($d.NUCLEOS) { $script:donCpu.Tag.Sub = [string]$d.NUCLEOS + ' núcleos' }
+        if ($d.CORES) { $script:donCpu.Tag.Sub = [string]$d.CORES + ' núcleos' }
         $script:donCpu.Invalidate()
     }
     if ($d.MEMTOTAL) {
@@ -4772,7 +4773,7 @@ function Auto-Cargar([string]$n) {
     }
 }
 foreach ($p in @($pestVel, $pestLim, $pestGam, $pestNet, $pestDes, $pestHer, $pestProd, $pestSeg)) { $p.AlCambiar = { param($n) Auto-Cargar $n } }
-$pestInicio.AlCambiar = { param($n) if ($n -eq 'Historial') { Llenar-Historial }; if ($n -eq 'Puntaje') { Llenar-Pruebas }; if ($n -eq 'Estado') { Lay-Inicio; Llenar-Estado }; Ajustar-Derecha }
+$pestInicio.AlCambiar = { param($n) Ajustar-Derecha; if ($n -eq 'Historial') { Llenar-Historial }; if ($n -eq 'Puntaje') { Llenar-Pruebas }; if ($n -eq 'Estado') { Lay-Inicio; Llenar-Estado } }
 
 # --- Qué está abierto ---
 function Cargar-Proc { $null = Iniciar-Tarea $tProcesos $null { Llenar-Proc } }

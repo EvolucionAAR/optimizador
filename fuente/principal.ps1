@@ -15,6 +15,30 @@ if (-not $esAdmin -and $PSCommandPath) {
     return
 }
 
+# --- Una sola ventana a la vez ---
+$script:FlagUpd = [IO.Path]::Combine($env:LOCALAPPDATA, 'OptimizadorPC', 'actualizando.flag')
+$script:Mutex = New-Object System.Threading.Mutex($false, 'OptimizadorPC_Instancia_Unica')
+$tengo = $false
+try { $tengo = $script:Mutex.WaitOne(0) } catch { $tengo = $true }
+if (-not $tengo) {
+    # ¿Se está actualizando? Entonces espero a que la ventana vieja cierre
+    $actualizando = $false
+    try { if ((Test-Path -LiteralPath $script:FlagUpd) -and (((Get-Date) - (Get-Item -LiteralPath $script:FlagUpd).LastWriteTime).TotalSeconds -lt 40)) { $actualizando = $true } } catch {}
+    if ($actualizando) { try { $tengo = $script:Mutex.WaitOne(20000) } catch { $tengo = $true } }
+    if (-not $tengo) {
+        # Ya hay una ventana abierta: la traigo al frente y salgo
+        try {
+            Add-Type -Namespace OptWin -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr h, int n);' -ErrorAction SilentlyContinue
+            foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $_.MainWindowTitle -like 'Optimizador*' -and $_.MainWindowHandle -ne 0 })) {
+                [OptWin.U]::ShowWindowAsync($p.MainWindowHandle, 9) | Out-Null
+                [OptWin.U]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+            }
+        } catch {}
+        return
+    }
+}
+try { Remove-Item -LiteralPath $script:FlagUpd -Force -ErrorAction SilentlyContinue } catch {}
+
 # --- Contenido de los dos programas y sus imágenes ---
 $CodigoPC = '##CODIGO_PC##'
 $CodigoCel = '##CODIGO_CEL##'
@@ -400,9 +424,11 @@ $relojUpd.Add_Tick({
             if (Test-Path -LiteralPath $viejo) { Remove-Item -LiteralPath $viejo -Force }
             Move-Item -LiteralPath $exe -Destination $viejo -Force
             Move-Item -LiteralPath $nuevo -Destination $exe -Force
+            try { [IO.File]::WriteAllText($script:FlagUpd, (Get-Date).ToString('o')) } catch {}
             Start-Process -FilePath $exe
-            Salir-Todo
-            return
+            Start-Sleep -Milliseconds 400
+            try { if ($script:Mutex) { $script:Mutex.ReleaseMutex() } } catch {}
+            [System.Environment]::Exit(0)
         }
     } catch {
         if ($t.Tipo -eq 'descarga') { $script:Upd.Estado = 'No se pudo actualizar. Probá de nuevo más tarde.' }

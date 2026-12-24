@@ -894,9 +894,9 @@ $tRefresco = {
     try { $c = New-Object System.IO.DriveInfo 'C'; $d.DISCO = [double]$c.AvailableFreeSpace; $d.DISCOT = [double]$c.TotalSize } catch {}
     try {
         $top = @(Get-Process -ErrorAction SilentlyContinue | Group-Object ProcessName | ForEach-Object {
-            New-Object psobject -Property @{ N = $_.Name; Mem = [double](($_.Group | Measure-Object WorkingSet64 -Sum).Sum); Ruta = [string]($_.Group[0].Path) }
+            New-Object psobject -Property @{ N = $_.Name; Mem = [double](($_.Group | Measure-Object WorkingSet64 -Sum).Sum); Ruta = [string]($_.Group[0].Path); P = $_.Group[0] }
         } | Sort-Object { $_.Mem } -Descending | Select-Object -First 6)
-        $d.TOP = @($top | ForEach-Object { @{ N = $_.N; Mem = $_.Mem; Ruta = $_.Ruta } })
+        $d.TOP = @($top | ForEach-Object { $ds = ''; try { $ds = [string]$_.P.Description } catch {}; @{ N = $_.N; Mem = $_.Mem; Ruta = $_.Ruta; Desc = $ds } })
     } catch {}
     $o = Leer-Originales
     $d.CAMBIOS = @($o.Keys)
@@ -1093,14 +1093,16 @@ $tCerrarProcesos = {
     Log ''
     $antes = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
     Paso 'Cerrando lo marcado' 10
+    $mal = 0
     foreach ($a in @($Arg)) {
-        try { Stop-Process -Name $a.N -Force -ErrorAction Stop; Log ('   Cerrado: ' + $a.T) } catch { Log ('   No se pudo cerrar: ' + $a.T) }
+        if (-not @(Get-Process -Name $a.N -ErrorAction SilentlyContinue).Count) { Log ('   Ya estaba cerrado: ' + $a.T); continue }
+        try { Stop-Process -Name $a.N -Force -ErrorAction Stop; Log ('   Cerrado: ' + $a.T) } catch { $mal++; Log ('   No se pudo cerrar: ' + $a.T) }
     }
     Start-Sleep -Seconds 1
     $despues = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
     $g = ([double]$despues - [double]$antes) * 1KB
     if ($g -gt 0) { Log ('   Se liberaron ' + (Tamano $g) + ' de memoria.') }
-    Paso 'Listo! Cerrado' 100
+    if ($mal) { Paso 'Terminado, pero algo no se pudo cerrar' 100 } else { Paso 'Listo! Cerrado' 100 }
 }
 
 # ---------- Programas que arrancan con Windows ----------
@@ -2812,7 +2814,13 @@ function Pintar-Lista($c, $g) {
         }
         $col = $cTexto
         if ($it.TC) { $col = $it.TC }
-        [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$it.T, $c.Font, (New-Object System.Drawing.Rectangle($x, $y, [Math]::Max(10, $limite - $x), $fila)), $col, $FlagsTexto)
+        $yt = $y; $ht = $fila
+        if ($it.S) {
+            # Segunda línea: qué es y para qué sirve
+            $yt = $y + [int](($fila - 38) / 2); $ht = 20
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$it.S, $fChica, (New-Object System.Drawing.Rectangle($x, ($yt + 20), [Math]::Max(10, $limite - $x), 18)), $cTexto2, $FlagsTexto)
+        }
+        [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$it.T, $c.Font, (New-Object System.Drawing.Rectangle($x, $yt, [Math]::Max(10, $limite - $x), $ht)), $col, $FlagsTexto)
     }
     if ($b.Hay) {
         $bw = 5
@@ -3370,6 +3378,9 @@ function Estado-Visible {
 function Ajustar-Derecha {
     $actividad.Visible = -not (On-Dash)
     Estado-Visible
+    # El panel de la derecha apareció o se fue: hay que volver a repartir el ancho (si no, quedaba cortado o apretado)
+    Aplicar-Layout
+    if ($script:DespListo) { Refrescar-Desplazables }
 }
 function Ajustar-Tamanos {
     $resto = $form.ClientSize.Width
@@ -3377,7 +3388,9 @@ function Ajustar-Tamanos {
     if ($lateral.Visible) { Ubicar-Menu }
     $actividad.Width = [Math]::Max(285, [int]($resto * 0.31))
     $ancho = $actividad.Width - $actividad.Padding.Left - $actividad.Padding.Right
+    $antes = $barra.Width
     $barra.Width = $ancho
+    if ($antes -gt 0 -and $antes -ne $ancho -and $relleno.Width -gt 0) { $relleno.Width = [int][Math]::Min($ancho, $relleno.Width * $ancho / $antes) }
     $lblPaso.Width = $ancho
     $lblFalta.Width = $ancho - 150
     $lblTiempo.Width = $ancho
@@ -3807,6 +3820,108 @@ foreach ($kk in @('Procesador', 'Memoria', 'Placa de video', 'Sistema')) {
     $yy += 34
 }
 
+# ==========================================================
+#   Qué es y para qué sirve cada programa conocido
+#   (texto corto que va debajo del nombre, y texto largo al pasar el mouse)
+# ==========================================================
+$InfoProc = @{
+    'svchost' = @('Reúne los servicios internos de Windows', 'Windows junta acá muchos de sus servicios: internet, sonido, actualizaciones y más. Por eso suele figurar entre los que más memoria usan. Es normal y no se cierra.')
+    'explorer' = @('El escritorio, la barra de tareas y las carpetas', 'Es lo que ves de Windows: el escritorio, la barra de tareas y las ventanas de carpetas. Si se cerrara, desaparecería todo eso.')
+    'msmpeng' = @('El antivirus de Windows (Microsoft Defender)', 'Revisa archivos y programas para protegerte de virus. Puede usar más memoria y procesador mientras analiza la PC. Conviene dejarlo siempre abierto.')
+    'mpdefendercoreservice' = @('Parte del antivirus de Windows', 'Ayuda a que Microsoft Defender, el antivirus de Windows, funcione bien. Conviene dejarlo.')
+    'nissrv' = @('El antivirus de Windows en internet', 'Es la parte de Microsoft Defender que vigila la conexión a internet para frenar ataques.')
+    'securityhealthservice' = @('El centro de seguridad de Windows', 'Controla que el antivirus y las protecciones de Windows estén funcionando y te avisa si algo falla.')
+    'smartscreen' = @('Avisa si un archivo o programa es peligroso', 'Es la protección de Windows que revisa lo que descargás o abrís y te avisa si no es confiable.')
+    'dwm' = @('Dibuja las ventanas de Windows', 'Arma la imagen que ves en la pantalla: ventanas, transparencias y animaciones. Usa más memoria con varias ventanas o monitores. No se puede cerrar.')
+    'memory compression' = @('Windows achica memoria para ganar lugar', 'No es un programa: Windows achica lo que no estás usando para que la memoria rinda más. Es algo bueno.')
+    'system' = @('El corazón de Windows', 'Maneja lo más básico de la PC: el disco, la memoria y los aparatos conectados. No se cierra.')
+    'registry' = @('Guarda la configuración de Windows', 'Mantiene a mano los ajustes de Windows y de los programas para leerlos rápido.')
+    'lsass' = @('Maneja tu usuario y tus contraseñas', 'Se ocupa del inicio de sesión y de la seguridad de Windows. No se cierra.')
+    'csrss' = @('Pieza básica de Windows', 'Windows la necesita para funcionar. Si se cerrara, la PC se apagaría con un error.')
+    'services' = @('Prende y apaga los servicios de Windows', 'Es el encargado de iniciar los servicios que trabajan por atrás. No se cierra.')
+    'winlogon' = @('Inicio y cierre de sesión de Windows', 'Trabaja cuando entrás con tu usuario, bloqueás la PC o cerrás la sesión.')
+    'searchindexer' = @('Prepara el buscador de Windows', 'Arma una lista de tus archivos para que el buscador los encuentre al instante. Trabaja más cuando agregaste muchos archivos.')
+    'searchhost' = @('La ventana del buscador de Windows', 'Es lo que se abre cuando buscás algo desde la barra de tareas.')
+    'startmenuexperiencehost' = @('El menú Inicio', 'Es el menú que se abre con el botón de Windows.')
+    'shellexperiencehost' = @('Partes de la barra de tareas', 'Muestra paneles de Windows, como el reloj y los avisos.')
+    'textinputhost' = @('Teclado en pantalla y emojis', 'Maneja el panel de emojis, el dictado y el teclado en pantalla de Windows.')
+    'runtimebroker' = @('Controla los permisos de las apps', 'Vigila que las apps de la tienda de Windows usen solo lo que les permitiste, como la cámara o el micrófono.')
+    'audiodg' = @('El sonido de Windows', 'Procesa el audio y sus efectos. Sin esto la PC se queda sin sonido.')
+    'spoolsv' = @('Maneja la impresora', 'Pone en fila lo que mandás a imprimir.')
+    'wmiprvse' = @('Da información de la PC a otros programas', 'Los programas le preguntan datos de la PC, como el uso del procesador. Este Optimizador también lo usa.')
+    'dllhost' = @('Ayudante de Windows', 'Hace tareas por pedido de otros programas, como crear las miniaturas de fotos y videos.')
+    'conhost' = @('Ayudante de las ventanas de comandos', 'Se abre junto con los programas que trabajan con ventana de comandos.')
+    'taskhostw' = @('Hace tareas programadas de Windows', 'Ejecuta tareas de mantenimiento de Windows que corren por atrás.')
+    'sihost' = @('Ayudante del escritorio', 'Maneja partes del escritorio, como los avisos y el menú Inicio.')
+    'ctfmon' = @('Teclado e idiomas', 'Permite escribir en Windows y cambiar el idioma del teclado.')
+    'applicationframehost' = @('Muestra las apps de la tienda de Windows', 'Es el marco de las ventanas de apps como Calculadora o Fotos.')
+    'powershell' = @('El motor con el que anda el Optimizador', 'Es el motor de Windows con el que funciona este programa. Por eso no aparece la opción de cerrarlo.')
+    'taskmgr' = @('El Administrador de tareas', 'Muestra lo que está abierto y cuánto consume. Se puede cerrar sin problema.')
+    'widgets' = @('Noticias y clima de la barra de tareas', 'Es el panel de noticias, clima y bolsa de Windows. Lo podés apagar en Rendimiento > Ajustes.')
+    'phoneexperiencehost' = @('Conecta tu celular con Windows', 'Es la app Enlace Móvil: muestra avisos, mensajes y fotos del celular. Si no la usás, se puede cerrar.')
+    'onedrive' = @('Guarda tus archivos en la nube de Microsoft', 'Sube y sincroniza tus carpetas con OneDrive. Si lo cerrás, deja de sincronizar hasta que lo vuelvas a abrir.')
+    'chrome' = @('Navegador de internet de Google', 'Cada pestaña y cada extensión usa su propia memoria. Cerrar pestañas que no usás es lo que más ayuda.')
+    'msedge' = @('Navegador de internet de Microsoft', 'Puede quedar abierto por atrás aunque lo cierres. Eso se apaga en Rendimiento > Ajustes.')
+    'msedgewebview2' = @('Muestra páginas dentro de otros programas', 'Lo usan otros programas para mostrar contenido de internet, por ejemplo Teams o los widgets. Si lo cerrás, puede fallar el programa que lo está usando.')
+    'firefox' = @('Navegador de internet de Mozilla', 'Cada pestaña usa memoria. Cerrar las que no usás es lo que más ayuda.')
+    'opera' = @('Navegador de internet Opera', 'Cada pestaña usa memoria. Cerrar las que no usás es lo que más ayuda.')
+    'brave' = @('Navegador que bloquea anuncios', 'Cada pestaña usa memoria. Cerrar las que no usás es lo que más ayuda.')
+    'discord' = @('Chat, llamadas y servidores', 'Sirve para hablar por voz, video o mensajes. Si lo cerrás, se corta la llamada y dejan de llegar los avisos.')
+    'whatsapp' = @('Mensajes y llamadas de WhatsApp', 'Es WhatsApp en la PC. Si lo cerrás, los mensajes te siguen llegando al celular.')
+    'telegram' = @('Mensajes de Telegram', 'Es Telegram en la PC. Si lo cerrás, los mensajes te siguen llegando al celular.')
+    'ms-teams' = @('Reuniones y chat de trabajo de Microsoft', 'Sirve para videollamadas y mensajes de trabajo o estudio. Si lo cerrás, se corta la reunión.')
+    'zoom' = @('Videollamadas', 'Si lo cerrás, se corta la reunión en la que estés.')
+    'spotify' = @('Música y podcasts', 'Si lo cerrás, se corta la música.')
+    'vlc' = @('Reproductor de videos y música', 'Si lo cerrás, se corta lo que estás viendo o escuchando.')
+    'robloxplayerbeta' = @('El juego Roblox', 'Es Roblox abierto. Es normal que use mucha memoria mientras jugás. Si lo cerrás, salís de la partida.')
+    'robloxstudiobeta' = @('Programa para crear juegos de Roblox', 'Guardá tu proyecto antes de cerrarlo.')
+    'steam' = @('Tienda y biblioteca de juegos', 'Abre, descarga y actualiza tus juegos de Steam. No conviene cerrarlo mientras jugás a uno de sus juegos.')
+    'steamwebhelper' = @('Muestra las ventanas de Steam', 'Dibuja la tienda, la biblioteca y el chat de Steam. Si lo cerrás, Steam lo suele volver a abrir. Para liberar esta memoria, cerrá Steam.')
+    'epicgameslauncher' = @('Tienda y biblioteca de juegos de Epic', 'Abre y actualiza juegos como Fortnite. Suele poder cerrarse cuando el juego ya está abierto.')
+    'epicwebhelper' = @('Muestra las ventanas de Epic Games', 'Dibuja la tienda y la biblioteca de Epic. Para liberar esta memoria, cerrá Epic Games.')
+    'riotclientservices' = @('Abre los juegos de Riot', 'Lo necesitan League of Legends y Valorant para iniciar sesión y actualizarse.')
+    'vgc' = @('Antitrampas de Valorant (Vanguard)', 'Controla que nadie haga trampa en los juegos de Riot. Si lo cerrás, esos juegos no abren hasta reiniciar la PC.')
+    'battle.net' = @('Tienda y biblioteca de juegos de Blizzard', 'Abre y actualiza juegos como Overwatch, Diablo o Call of Duty.')
+    'eadesktop' = @('Tienda y biblioteca de juegos de EA', 'Abre y actualiza juegos como EA FC, Battlefield o Los Sims.')
+    'fortniteclient-win64-shipping' = @('El juego Fortnite', 'Si lo cerrás, salís de la partida.')
+    'valorant-win64-shipping' = @('El juego Valorant', 'Si lo cerrás, salís de la partida.')
+    'cs2' = @('El juego Counter-Strike 2', 'Si lo cerrás, salís de la partida.')
+    'gta5' = @('El juego Grand Theft Auto V', 'Si lo cerrás, perdés lo que no se haya guardado.')
+    'javaw' = @('Programa hecho con Java, como Minecraft', 'Java hace funcionar algunos programas y juegos. El más común es Minecraft. Guardá antes de cerrarlo.')
+    'minecraft.windows' = @('El juego Minecraft', 'Es Minecraft para Windows. Salí del mundo antes de cerrarlo para que se guarde.')
+    'gamebar' = @('La barra de juegos de Windows', 'Se abre con Windows + G y sirve para grabar y sacar capturas mientras jugás.')
+    'nvcontainer' = @('Ayudante de la placa de video NVIDIA', 'Hace funcionar las opciones extra de NVIDIA, como grabar partidas y los ajustes de la placa.')
+    'nvidia overlay' = @('Panel de NVIDIA dentro de los juegos', 'Sirve para grabar partidas y ver los FPS. Si no lo usás, se puede apagar desde la app de NVIDIA.')
+    'radeonsoftware' = @('Ajustes de la placa de video AMD', 'Es el panel para configurar la placa de video y grabar partidas. La placa funciona igual si lo cerrás.')
+    'obs64' = @('Graba la pantalla y transmite en vivo', 'Es OBS Studio. Si lo cerrás, se corta la grabación o la transmisión.')
+    'wallpaper32' = @('Fondos de pantalla animados', 'Es Wallpaper Engine. Si lo cerrás, el fondo animado se va hasta que lo abras otra vez.')
+    'wallpaper64' = @('Fondos de pantalla animados', 'Es Wallpaper Engine. Si lo cerrás, el fondo animado se va hasta que lo abras otra vez.')
+    'claude' = @('Asistente con inteligencia artificial', 'Es la app de Claude para la PC. Si está haciendo una tarea, esperá a que termine antes de cerrarla.')
+    'chatgpt' = @('Asistente con inteligencia artificial', 'Es la app de ChatGPT para la PC.')
+    'code' = @('Editor para programar (Visual Studio Code)', 'Guardá tus archivos antes de cerrarlo.')
+    'winword' = @('Documentos de Word', 'Guardá tus documentos antes de cerrarlo.')
+    'excel' = @('Planillas de Excel', 'Guardá tus planillas antes de cerrarlo.')
+    'powerpnt' = @('Presentaciones de PowerPoint', 'Guardá tus presentaciones antes de cerrarlo.')
+    'outlook' = @('Correo y calendario de Microsoft', 'Si lo cerrás, dejan de llegar los avisos de mails nuevos.')
+    'notion' = @('Notas y organización', 'Es la app de Notion para la PC.')
+    'photoshop' = @('Editor de imágenes', 'Usa mucha memoria con imágenes grandes. Guardá tu trabajo antes de cerrarlo.')
+    'illustrator' = @('Editor de dibujos y logos', 'Guardá tu trabajo antes de cerrarlo.')
+    'googledrivefs' = @('Guarda tus archivos en la nube de Google', 'Sincroniza tus archivos con Google Drive. Si lo cerrás, deja de sincronizar hasta que lo vuelvas a abrir.')
+    'dropbox' = @('Guarda tus archivos en la nube', 'Sincroniza tu carpeta de Dropbox. Si lo cerrás, deja de sincronizar hasta que lo vuelvas a abrir.')
+    'qbittorrent' = @('Descargas por torrent', 'Si lo cerrás, se pausan las descargas.')
+    'utorrent' = @('Descargas por torrent', 'Si lo cerrás, se pausan las descargas.')
+    'anydesk' = @('Control de la PC a distancia', 'Permite manejar esta PC desde otra. Si no lo estás usando, conviene cerrarlo.')
+    'optimizador' = @('Este programa', 'Es el Optimizador que estás usando ahora.')
+}
+# Devuelve @{ C = corto; L = largo } o $null si no se sabe qué es
+function Info-Programa([string]$nombre, [string]$desc = '', [string]$ruta = '') {
+    $i = $InfoProc[$nombre]
+    if ($i) { return @{ C = $i[0]; L = $i[1] } }
+    if ($ruta -match '\\steamapps\\common\\([^\\]+)\\') { return @{ C = ('Juego o programa de Steam: ' + $matches[1]); L = ('Está instalado desde Steam: ' + $matches[1] + '. Guardá antes de cerrarlo.') } }
+    if ($desc -and $desc.Trim() -and $desc.Trim() -ne $nombre) { return @{ C = $desc.Trim(); L = ('Según el propio programa, es: ' + $desc.Trim() + '.') } }
+    return $null
+}
+
 # Tarjeta "Lo que más consume ahora"
 $cardConsume = New-Object System.Windows.Forms.Panel
 $cardConsume.BackColor = $cPanel
@@ -3821,6 +3936,7 @@ $notaConsume = New-Texto 'Liberar = sin cerrarlo  ·  Cerrar = guardá antes' 18
 $notaConsume.AutoEllipsis = $true
 $cardConsume.Controls.Add($notaConsume)
 $script:procRows = @()
+$script:FilasCaben = 6
 $yy = 62
 for ($k = 0; $k -lt 6; $k++) {
     $row = New-Object System.Windows.Forms.Panel
@@ -3833,12 +3949,21 @@ for ($k = 0; $k -lt 6; $k++) {
         $r = Ruta-Redonda 0 0 23 23 6; $g.FillPath((Pincel $s.Tag.Col), $r); $r.Dispose()
         [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$s.Tag.L, $fNegrita, (New-Object System.Drawing.Rectangle(0, 0, 24, 24)), (Texto-Sobre $s.Tag.Col), [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix')
     })
-    $ic.Tag = @{ Col = $cAcento; L = '' }
+    $ic.Tag = @{ Col = $cAcento; L = ''; K = $k }
     $row.Controls.Add($ic)
-    # Nombre en una sola línea (si no entra, termina en "...")
-    $nm = New-Texto '' 36 6 200 20 $fDesc $cTexto
+    # Nombre y, debajo, qué es (si no entra, termina en "...")
+    $nm = New-Texto '' 36 2 200 19 $fDesc $cTexto
     $nm.TextAlign = 'MiddleLeft'; $nm.AutoEllipsis = $true
     $row.Controls.Add($nm)
+    $de = New-Texto '' 36 21 200 17 $fChica $cTexto2
+    $de.TextAlign = 'MiddleLeft'; $de.AutoEllipsis = $true
+    $row.Controls.Add($de)
+    # Al pasar el mouse: la explicación completa
+    foreach ($c in @($ic, $nm, $de)) {
+        if ($c -ne $ic) { $c.Tag = $k }
+        $c.Add_MouseEnter({ $q = $this.Tag; if ($q -is [hashtable]) { $q = $q.K }; $f = $script:procRows[$q]; if ($f -and $f.Largo) { Mostrar-Cartel $f.Des $f.Largo } })
+        $c.Add_MouseLeave({ $cartelDesc.Visible = $false })
+    }
     $mm = New-Texto '' 0 6 80 20 $fDesc $cTexto2
     $mm.TextAlign = 'MiddleRight'
     $row.Controls.Add($mm)
@@ -3857,8 +3982,8 @@ for ($k = 0; $k -lt 6; $k++) {
     $sis.TextAlign = 'MiddleCenter'
     $row.Controls.Add($sis)
     $cardConsume.Controls.Add($row)
-    $script:procRows += , @{ Row = $row; Ico = $ic; Nom = $nm; Mem = $mm; Lib = $bLib; Cer = $bCer; Sis = $sis; Item = $null }
-    $yy += 34
+    $script:procRows += , @{ Row = $row; Ico = $ic; Nom = $nm; Des = $de; Largo = ''; Mem = $mm; Lib = $bLib; Cer = $bCer; Sis = $sis; Item = $null }
+    $yy += 40
 }
 
 # Ubica cada fila según el ancho de la tarjeta
@@ -3870,14 +3995,24 @@ function Lay-Consume {
     $notaConsume.Width = [Math]::Max(50, $cabMem.Left - 24)
     # si la ayuda no entra completa al lado de "MEMORIA", no se muestra (nunca cortada)
     $notaConsume.Visible = (-not $angosta) -and ([System.Windows.Forms.TextRenderer]::MeasureText($notaConsume.Text, $fChica).Width -le $notaConsume.Width)
-    foreach ($r in $script:procRows) {
-        $r.Row.Width = $rw
-        $r.Cer.Location = New-Object System.Drawing.Point(($rw - 2 - 66), 3)
-        $r.Sis.Location = New-Object System.Drawing.Point(($rw - 2 - 66), 6)
-        $r.Lib.Location = New-Object System.Drawing.Point(($rw - 2 - 66 - 6 - 70), 3)
+    # Entran solo filas completas: se reparten el alto de la tarjeta (nunca una fila cortada)
+    $libre = $cardConsume.ClientSize.Height - 60 - 8
+    $script:FilasCaben = [int][Math]::Max(1, [Math]::Min($script:procRows.Count, [Math]::Floor($libre / 40)))
+    $rh = [int][Math]::Max(40, [Math]::Min(50, [Math]::Floor($libre / $script:FilasCaben)))
+    $m = [int](($rh - 40) / 2)
+    for ($k = 0; $k -lt $script:procRows.Count; $k++) {
+        $r = $script:procRows[$k]
+        $r.Row.SetBounds(16, (60 + $k * $rh), $rw, $rh)
+        $r.Row.Visible = ($null -ne $r.Item) -and ($k -lt $script:FilasCaben)
+        $r.Ico.Top = $m + 8; $r.Nom.Top = $m + 2; $r.Des.Top = $m + 21; $r.Mem.Top = $m + 10
+        $r.Cer.Location = New-Object System.Drawing.Point(($rw - 2 - 66), ($m + 7))
+        $r.Sis.Location = New-Object System.Drawing.Point(($rw - 2 - 66), ($m + 10))
+        $r.Lib.Location = New-Object System.Drawing.Point(($rw - 2 - 66 - 6 - 70), ($m + 7))
         $r.Lib.Visible = -not $angosta
         if ($angosta) { $r.Mem.Left = $r.Cer.Left - 8 - 80 } else { $r.Mem.Left = $r.Lib.Left - 8 - 80 }
         $r.Nom.Width = [Math]::Max(40, $r.Mem.Left - 36 - 6)
+        $r.Des.Width = $r.Nom.Width
+        if ($angosta) { $r.Mem.Top = $m + 1; $r.Des.Width = [Math]::Max(40, $r.Cer.Left - 36 - 6) }
     }
 }
 
@@ -3918,13 +4053,16 @@ function Lay-Inicio {
     $pad = 28; $gap = 14
     $lblSaludo.Width = $W - 2 * $pad
     $lblSaludoSub.Width = $W - 2 * $pad
-    $y0 = 92
+    # Ventana chica: todo un poco más junto, para que entren más filas
+    $chica = $H -lt 460
+    $y0 = 92; $dh = 104; $gv = 14; $fin = 16
+    if ($chica) { $y0 = 88; $dh = 84; $gv = 10; $fin = 8 }
     $dw = [int](($W - 2 * $pad - 2 * $gap) / 3)
-    $script:donCpu.SetBounds($pad, $y0, $dw, 104)
-    $script:donMem.SetBounds(($pad + $dw + $gap), $y0, $dw, 104)
-    $script:donDisco.SetBounds(($pad + 2 * ($dw + $gap)), $y0, ($W - 2 * $pad - 2 * ($dw + $gap)), 104)
-    $y1 = $y0 + 104 + $gap
-    $ch = [Math]::Max(180, $H - $y1 - 16)
+    $script:donCpu.SetBounds($pad, $y0, $dw, $dh)
+    $script:donMem.SetBounds(($pad + $dw + $gap), $y0, $dw, $dh)
+    $script:donDisco.SetBounds(($pad + 2 * ($dw + $gap)), $y0, ($W - 2 * $pad - 2 * ($dw + $gap)), $dh)
+    $y1 = $y0 + $dh + $gv
+    $ch = [Math]::Max(180, $H - $y1 - $fin)
     $cwL = [int](($W - 2 * $pad - $gap) * 0.45)
     $cwR = $W - 2 * $pad - $gap - $cwL
     $cardEquipo.SetBounds($pad, $y1, $cwL, $ch)
@@ -3975,17 +4113,19 @@ function Llenar-Inicio($d) {
             if ($k -lt $top.Count) {
                 $it = $top[$k]
                 $nom = [string]$it.N
-                $r.Row.Visible = $true
                 $r.Nom.Text = $nom
+                $inf = Info-Programa $nom ([string]$it.Desc) ([string]$it.Ruta)
+                if ($inf) { $r.Des.Text = $inf.C; $r.Largo = $inf.L } else { $r.Des.Text = 'Sin información de este programa'; $r.Largo = '' }
                 $r.Mem.Text = (Tamano ([double]$it.Mem))
                 $ini = 'A'; if ($nom.Length -ge 1) { $ini = $nom.Substring(0, 1).ToUpper() }
-                $r.Ico.Tag = @{ Col = $script:ColoresProc[$k % $script:ColoresProc.Count]; L = $ini }
+                $r.Ico.Tag = @{ Col = $script:ColoresProc[$k % $script:ColoresProc.Count]; L = $ini; K = $k }
                 $r.Ico.Invalidate()
                 $r.Item = @{ N = $nom }
+                $r.Row.Visible = ($k -lt $script:FilasCaben)
                 # Los de Windows no se cierran (se puede romper algo): solo se les libera memoria
                 $esSis = $nom -match ('^(' + $SistemaProc + ')$') -or $nom -match '^Optimizador'
                 $r.Cer.Visible = -not $esSis; $r.Sis.Visible = $esSis
-            } else { $r.Row.Visible = $false }
+            } else { $r.Row.Visible = $false; $r.Item = $null }
         }
     }
 }
@@ -4045,10 +4185,12 @@ Inter-Ajuste $sub 462 'widgets' 'Sin widgets ni Copilot' 'Apaga del todo las not
 Inter-Ajuste $sub 396 'edge' 'Edge sin quedarse abierto por atrás' 'Edge deja de cargarse solo al prender la PC: libera memoria aunque no lo uses.'
 
 $aProc = Armar-PestanaApps $pestVel.Paneles['Abierto ahora'] 'Lo que más memoria usa aparece arriba. Marcá lo que no estés usando y cerralo. Lo de "Sistema" es Windows funcionando y no se puede cerrar.' @(@{ Texto = 'Todo'; Valor = '' }, @{ Texto = 'Programas'; Valor = 'app' }, @{ Texto = 'Sistema'; Valor = 'sis' }) 'Cerrar marcados' 'Liberar memoria (sin cerrar nada)' 'Tocá "Actualizar lista" para ver qué está abierto.'
+$aProc.Lista.Tag.Fila = 48   # lugar para el nombre y, debajo, qué es
 $lblMemUso = New-Texto '' 316 48 300 36 $fNegrita $cTexto
 $lblMemUso.TextAlign = 'MiddleLeft'
 $pestVel.Paneles['Abierto ahora'].Controls.Add((Reg $lblMemUso 'full'))
 $aArr = Armar-PestanaApps $pestVel.Paneles['Arranque'] 'Programas que se abren solos al prender la PC. Sacar los que no usás hace que prenda más rápido. No saques el antivirus, el audio ni la placa de video.' @(@{ Texto = 'Todos'; Valor = '' }, @{ Texto = 'Activos'; Valor = 'on' }, @{ Texto = 'Sacados'; Valor = 'off' }) 'Sacar del arranque' 'Volver a activar' 'Tocá "Actualizar lista" para ver qué arranca con Windows.'
+$aArr.Lista.Tag.Fila = 48
 
 $sub = $pestVel.Paneles['Ajuste fino']
 Inter-Ajuste $sub 0 'respuesta' 'Prioridad al programa que estás usando' 'El procesador atiende primero la ventana que tenés adelante.'
@@ -4869,10 +5011,11 @@ function Llenar-Proc {
         $nom = $g.Desc; if (-not $nom) { $nom = $g.N }
         $mb = $g.Mem / 1MB
         if ($mb -ge 800) { $c = $cRojo } elseif ($mb -ge 300) { $c = $cAmarillo } else { $c = $cTexto2 }
+        $q = ''; $inf = Info-Programa $g.N '' ([string]$g.Ruta); if ($inf) { $q = $inf.C }
         $txt = $nom
         if ($g.Cpu -ge 1) { $txt += '   ·   procesador ' + [int]$g.Cpu + '%' }
-        if ($g.Sis) { $items += , @{ T = ($txt + '   ·   Sistema'); TC = $cTexto2; E = (Tamano $g.Mem); C = $c; G = 'sis'; M = $false; D = @{ N = $g.N; T = $nom; Sis = $true } } }
-        else { $items += , @{ T = $txt; E = (Tamano $g.Mem); C = $c; G = 'app'; M = $false; D = @{ N = $g.N; T = $nom } }; $apps++ }
+        if ($g.Sis) { $items += , @{ T = ($txt + '   ·   Sistema'); S = $q; TC = $cTexto2; E = (Tamano $g.Mem); C = $c; G = 'sis'; M = $false; D = @{ N = $g.N; T = $nom; Sis = $true } } }
+        else { $items += , @{ T = $txt; S = $q; E = (Tamano $g.Mem); C = $c; G = 'app'; M = $false; D = @{ N = $g.N; T = $nom } }; $apps++ }
     }
     Lista-Poner $aProc.Lista $items
     Segmentos-Textos $aProc.Filtro @{ '' = ('Todo (' + $items.Count + ')'); 'app' = ('Programas (' + $apps + ')'); 'sis' = ('Sistema (' + ($items.Count - $apps) + ')') }
@@ -4894,10 +5037,10 @@ function Llenar-Arr {
     $items = @(); $on = 0
     foreach ($a in @($Sync.Datos)) {
         if (-not $a) { continue }
-        $exe = ''
-        if ($a.Cmd -match '([^\\"]+\.exe)') { $exe = '   ·   ' + $matches[1] }
+        $exe = ''; $q = ''
+        if ($a.Cmd -match '([^\\"]+\.exe)') { $exe = '   ·   ' + $matches[1]; $inf = Info-Programa ($matches[1] -replace '\.exe$', ''); if ($inf) { $q = $inf.C } }
         if ($a.On) { $e = 'Activo'; $c = $cAmarillo; $g = 'on'; $on++ } else { $e = 'Sacado'; $c = $cVerde; $g = 'off' }
-        $items += , @{ T = ($a.N + $exe); E = $e; C = $c; G = $g; M = $false; D = $a }
+        $items += , @{ T = ($a.N + $exe); S = $q; E = $e; C = $c; G = $g; M = $false; D = $a }
     }
     Lista-Poner $aArr.Lista $items
     Segmentos-Textos $aArr.Filtro @{ '' = ('Todos (' + $items.Count + ')'); 'on' = ('Activos (' + $on + ')'); 'off' = ('Sacados (' + ($items.Count - $on) + ')') }
@@ -6334,12 +6477,12 @@ function Agregar-Rueda($c, $panel) {
 $script:DespDe = @{}
 foreach ($p in @($script:PanelesPestana)) {
     if ($excluir.ContainsKey($p.GetHashCode())) { continue }
-    $barra = New-Object System.Windows.Forms.Panel
-    $barra.Width = 4
-    $barra.BackColor = $cAcentoSuave
-    $barra.Visible = $false
-    $p.Controls.Add($barra)
-    $script:Desp[$p.GetHashCode()] = @{ P = $p; Off = 0; Barra = $barra }
+    $tira = New-Object System.Windows.Forms.Panel
+    $tira.Width = 4
+    $tira.BackColor = $cAcentoSuave
+    $tira.Visible = $false
+    $p.Controls.Add($tira)
+    $script:Desp[$p.GetHashCode()] = @{ P = $p; Off = 0; Barra = $tira }
     Agregar-Rueda $p $p
 }
 function Desp-Mover($p, [int]$delta) {

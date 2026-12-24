@@ -1,4 +1,4 @@
-- Arreglado: la 1.2.3 y la 1.2.4 no abrían (error al iniciar)
-- Lo que más consume: botones para liberar memoria o cerrar cada programa
-- Ya no se cortan los textos del Estado
-- Más liviano: no revisa la PC mientras jugás con el programa atrás
+- Lo que más consume: debajo de cada programa conocido dice qué es
+- Pasando el mouse por encima: para qué sirve y si conviene cerrarlo
+- También en Rendimiento: Abierto ahora y Arranque
+- Arreglado: contenido cortado o apretado al cambiar de pestaña o de tamaño

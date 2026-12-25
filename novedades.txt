@@ -1,3 +1,3 @@
-Versión 1.3.2
+Versión 1.3.3
 
-Nuevo en PC: en Internet hay una pestaña "En vivo" que muestra qué programas están usando internet ahora mismo (incluidos los que mandan datos). Podés marcarlos y cerrarlos, o cortarles el internet con un clic. Todo se puede reactivar después.
+En el monitor de internet (Internet > En vivo) los botones ahora dicen "Bloquearles el internet" y "Desbloquear", más claros.

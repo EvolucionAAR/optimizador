@@ -4473,19 +4473,19 @@ $btnRedReset = Agregar-Fila $sub 116 'Reiniciar la red de Windows' 'Para cuando 
 $sub = $pestNet.Paneles['En vivo']
 $btnNetAct = New-Boton 'Actualizar' 400 46 $true
 $sub.Controls.Add((Reg $btnNetAct 'full'))
-$lblNetInfo = New-Texto 'Programas que están usando internet ahora (incluye los que mandan datos). Marcá los que quieras y cerralos o cortales el internet. Todo se puede reactivar.' 0 54 400 40 $fDesc $cTexto2
+$lblNetInfo = New-Texto 'Programas que están usando internet ahora (incluye los que mandan datos). Marcá los que quieras y cerralos o bloqueales el internet. Todo se puede desbloquear.' 0 54 400 40 $fDesc $cTexto2
 $sub.Controls.Add((Reg $lblNetInfo 'full'))
 $listaNet = New-ListaLinda $true 48 $fNormal 'Tocá "Actualizar" para ver qué programas están usando internet.'
 $listaNet.Location = New-Object System.Drawing.Point(0, 98)
 $sub.Controls.Add((Reg $listaNet 'full' 0 110))
-$btnNetCortar = New-Boton 'Cortarles el internet' 200 44 $true
+$btnNetCortar = New-Boton 'Bloquearles el internet' 200 44 $true
 $sub.Controls.Add((Reg $btnNetCortar 'h0' 100))
 $btnNetCerrar = New-Boton 'Cerrar las marcadas' 200 44
 $sub.Controls.Add((Reg $btnNetCerrar 'h1' 100))
 $btnNetTodas = New-Boton 'Marcar todas' 200 44
 $sub.Controls.Add((Reg $btnNetTodas 'h0' 48))
 $listaNet.Tag.BtnTodas = $btnNetTodas
-$btnNetReact = New-Boton 'Reactivar internet' 200 44
+$btnNetReact = New-Boton 'Desbloquear' 200 44
 $sub.Controls.Add((Reg $btnNetReact 'h1' 48))
 
 function Llenar-Net {
@@ -4502,16 +4502,16 @@ function Llenar-Net {
     }
     Lista-Poner $listaNet $items
     $n = [int]$d.Cortados
-    if ($n -gt 0) { $btnNetReact.Text = 'Reactivar internet (' + $n + ')' } else { $btnNetReact.Text = 'Reactivar internet' }
+    if ($n -gt 0) { $btnNetReact.Text = 'Desbloquear (' + $n + ')' } else { $btnNetReact.Text = 'Desbloquear' }
     $btnNetReact.Invalidate()
 }
 $btnNetAct.Add_Click({ $null = Iniciar-Tarea $tNetUso $null { Llenar-Net } })
 $btnNetTodas.Add_Click({ Lista-MarcarTodas $listaNet })
 $btnNetCortar.Add_Click({
     $sel = @(Lista-Marcadas $listaNet)
-    if ($sel.Count -eq 0) { Mostrar-Aviso 'Primero marcá los programas a los que querés cortarles el internet.'; return }
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Primero marcá los programas a los que querés bloquearles el internet.'; return }
     $script:NetSel = $sel
-    Mostrar-Confirmacion ('¿Cortarle el internet a ' + $sel.Count + ' programa(s)?' + "`n`n" + 'No se cierran: siguen abiertos pero sin internet. Lo reactivás cuando quieras con "Reactivar internet".') 'Sí, cortar' { $null = Iniciar-Tarea $tNetCortar $script:NetSel { Iniciar-Tarea $tNetUso $null { Llenar-Net } } }
+    Mostrar-Confirmacion ('¿Bloquearle el internet a ' + $sel.Count + ' programa(s)?' + "`n`n" + 'No se cierran: siguen abiertos pero sin internet. Lo desbloqueás cuando quieras con "Desbloquear".') 'Sí, bloquear' { $null = Iniciar-Tarea $tNetCortar $script:NetSel { Iniciar-Tarea $tNetUso $null { Llenar-Net } } }
 })
 $btnNetCerrar.Add_Click({
     $sel = @(Lista-Marcadas $listaNet)

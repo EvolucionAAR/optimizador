@@ -893,6 +893,16 @@ $tRefresco = {
     try { $d.GPUNAME = ([string](@(Get-CimInstance Win32_VideoController | Where-Object { $_.Name }) | Select-Object -First 1).Name).Trim() } catch {}
     try { $c = New-Object System.IO.DriveInfo 'C'; $d.DISCO = [double]$c.AvailableFreeSpace; $d.DISCOT = [double]$c.TotalSize } catch {}
     try {
+        $tz = @(Get-CimInstance -Namespace 'root/WMI' -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop)
+        $kel = ($tz | Where-Object { $_.CurrentTemperature -gt 0 } | Measure-Object -Property CurrentTemperature -Average).Average
+        if ($kel) { $d.TEMP = [int][Math]::Round($kel / 10.0 - 273.15) }
+    } catch {}
+    try {
+        $ni = @(Get-CimInstance Win32_PerfFormattedData_Tcpip_NetworkInterface -ErrorAction Stop | Where-Object { $_.Name -notmatch 'Loopback|isatap|Teredo|Pseudo' })
+        $d.NETDOWN = [double]($ni | Measure-Object -Property BytesReceivedPersec -Sum).Sum
+        $d.NETUP = [double]($ni | Measure-Object -Property BytesSentPersec -Sum).Sum
+    } catch {}
+    try {
         $top = @(Get-Process -ErrorAction SilentlyContinue | Group-Object ProcessName | ForEach-Object {
             New-Object psobject -Property @{ N = $_.Name; Mem = [double](($_.Group | Measure-Object WorkingSet64 -Sum).Sum); Ruta = [string]($_.Group[0].Path); P = $_.Group[0] }
         } | Sort-Object { $_.Mem } -Descending | Select-Object -First 6)
@@ -3806,7 +3816,8 @@ $cardEquipo.Controls.Add((New-Texto 'Tu equipo' 18 14 300 24 $fSub $cTexto))
 $script:specVal = @{}
 $yy = 46
 $script:specSep = @()
-foreach ($kk in @('Procesador', 'Memoria', 'Placa de video', 'Sistema')) {
+$script:specRows = @()
+foreach ($kk in @('Procesador', 'Memoria', 'Placa de video', 'Sistema', 'Temperatura', 'Internet')) {
     $sep = New-Object System.Windows.Forms.Panel
     $sep.SetBounds(18, $yy, 100, 1); $sep.BackColor = (Aclarar $cPanel 14)
     $cardEquipo.Controls.Add($sep)
@@ -3817,6 +3828,7 @@ foreach ($kk in @('Procesador', 'Memoria', 'Placa de video', 'Sistema')) {
     $lv.TextAlign = 'MiddleRight'; $lv.AutoEllipsis = $true
     $cardEquipo.Controls.Add($lv)
     $script:specVal[$kk] = $lv
+    $script:specRows += , @{ Sep = $sep; K = $lk; V = $lv }
     $yy += 34
 }
 
@@ -4067,9 +4079,16 @@ function Lay-Inicio {
     $cwR = $W - 2 * $pad - $gap - $cwL
     $cardEquipo.SetBounds($pad, $y1, $cwL, $ch)
     $cardConsume.SetBounds(($pad + $cwL + $gap), $y1, $cwR, $ch)
-    # Tu equipo: el valor ocupa todo el espacio a la derecha del nombre
-    foreach ($sp in $script:specSep) { $sp.Width = $cwL - 36 }
-    foreach ($lv in @($script:specVal.Values)) { $lv.Left = 150; $lv.Width = [Math]::Max(40, $cwL - 150 - 18) }
+    # Tu equipo: las filas se reparten según el alto de la tarjeta, para que entren todas sin cortarse
+    $nf = $script:specRows.Count
+    $top0 = 46
+    $paso = [Math]::Max(24, [Math]::Min(34, [int](($ch - $top0 - 14) / [Math]::Max(1, $nf))))
+    for ($i = 0; $i -lt $nf; $i++) {
+        $rw = $script:specRows[$i]; $ry = $top0 + $i * $paso
+        $rw.Sep.SetBounds(18, $ry, ($cwL - 36), 1)
+        $rw.K.Top = $ry + 8
+        $rw.V.SetBounds(150, ($ry + 8), [Math]::Max(40, $cwL - 150 - 18), 20)
+    }
     Lay-Consume
 }
 $secInicio.Add_Resize({ Lay-Inicio })
@@ -4106,6 +4125,8 @@ function Llenar-Inicio($d) {
     if ($d.MEMTOTAL) { $script:specVal['Memoria'].Text = [string][Math]::Round($d.MEMTOTAL / 1GB) + ' GB' }
     if ($d.GPUNAME) { $script:specVal['Placa de video'].Text = [string]$d.GPUNAME }
     if ($d.OSNAME) { $script:specVal['Sistema'].Text = [string]$d.OSNAME }
+    if ($null -ne $d.TEMP) { $script:specVal['Temperatura'].Text = [string]$d.TEMP + ' °C' } else { $script:specVal['Temperatura'].Text = 'No disponible' }
+    if ($null -ne $d.NETDOWN) { $script:specVal['Internet'].Text = [char]0x2193 + ' ' + (Tamano $d.NETDOWN) + '/s   ' + [char]0x2191 + ' ' + (Tamano $d.NETUP) + '/s' }
     if ($d.TOP) {
         $top = @($d.TOP)
         for ($k = 0; $k -lt $script:procRows.Count; $k++) {

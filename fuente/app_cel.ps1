@@ -2594,7 +2594,7 @@ $logo.Add_Click({ if ($script:VolverInicio) { & $script:VolverInicio } })
 
 $menu = @(
     @('#GENERAL', 0), @('Resumen', 0xE9D9), @('Velocidad', 0xE945), @('Batería', 0xEBA7),
-    @('#MANTENIMIENTO', 0), @('Apps', 0xE71D), @('Espacio', 0xEDA2), @('Herramientas', 0xE90F),
+    @('#MANTENIMIENTO', 0), @('Apps', 0xE71D), @('Espacio', 0xEDA2), @('Fotos y videos', 0xEB9F), @('Herramientas', 0xE90F),
     @('#TU DÍA', 0), @('Productividad', 0xE823),
     @('#PERSONALIZACIÓN', 0), @('Apariencia', 0xE790)
 )
@@ -3638,6 +3638,383 @@ $form.Add_KeyDown({
 })
 
 # ==========================================================
+#   SECCIÓN: Fotos y videos (pasar entre celular y PC)
+# ==========================================================
+$CarpetaFotos = [IO.Path]::Combine([Environment]::GetFolderPath('MyPictures'), 'Del celular')
+$fIconoG = $fNegrita
+try { if ([System.Drawing.FontFamily]::Families | Where-Object { $_.Name -eq 'Segoe MDL2 Assets' }) { $fIconoG = New-Object System.Drawing.Font('Segoe MDL2 Assets', 34) } } catch {}
+if (-not $fIconos) { $fIconos = $fNegrita }
+$Sync.CacheMini = [IO.Path]::Combine($env:LOCALAPPDATA, 'OptimizadorPC', 'miniaturas')
+$Sync.MiniCola = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+$script:SelFotos = @{}
+$script:TilesFotos = @{}
+$script:FotoDown = $null
+$script:Mini = $null
+$script:FotosCargadas = $false
+$script:GridOff = 0; $script:GridH = 0
+
+$tFotosListar = {
+    Log ''
+    Paso 'Buscando fotos y videos en el celular' 30
+    $res = New-Object System.Collections.ArrayList
+    $vistos = @{}
+    foreach ($par in @(@('content://media/external/images/media', $false), @('content://media/external/video/media', $true))) {
+        $uri = $par[0]; $vid = [bool]$par[1]
+        $sal = Ejecutar ('shell content query --uri ' + $uri + ' --sort "date_added DESC LIMIT 150"')
+        foreach ($l in $sal) {
+            $m = [regex]::Match([string]$l, '_data=(.+?),\s')
+            if (-not $m.Success) { continue }
+            $ruta = $m.Groups[1].Value.Trim()
+            if ($vistos.ContainsKey($ruta)) { continue }
+            $tam = 0.0; $mt = [regex]::Match([string]$l, '_size=(\d+)'); if ($mt.Success) { $tam = [double]$mt.Groups[1].Value }
+            $vistos[$ruta] = 1
+            [void]$res.Add(@{ P = $ruta; S = $tam; V = $vid; N = [IO.Path]::GetFileName($ruta) })
+        }
+    }
+    if ($res.Count -eq 0) {
+        $sal = Ejecutar 'shell find /sdcard/DCIM /sdcard/Pictures /sdcard/Download -type f'
+        foreach ($l in $sal) {
+            $r = ([string]$l).Trim(); $low = $r.ToLower()
+            $vid = ($low -match '\.(mp4|mov|mkv|3gp|webm)$')
+            if (-not ($vid -or $low -match '\.(jpg|jpeg|png|webp|gif|heic)$')) { continue }
+            if ($vistos.ContainsKey($r)) { continue }; $vistos[$r] = 1
+            [void]$res.Add(@{ P = $r; S = 0.0; V = $vid; N = [IO.Path]::GetFileName($r) })
+        }
+    }
+    $Sync.Datos = @($res | Select-Object -First 90)
+    Paso ('Listo! ' + $Sync.Datos.Count + ' fotos y videos') 100
+}
+
+$tFotosMini = {
+    try { Add-Type -AssemblyName System.Drawing } catch {}
+    $cache = $Sync.CacheMini
+    [void][IO.Directory]::CreateDirectory($cache)
+    $tmp = [IO.Path]::Combine($env:TEMP, 'opt_minis')
+    [void][IO.Directory]::CreateDirectory($tmp)
+    foreach ($it in @($Sync.MediaFotos)) {
+        if ($Sync.PararMini) { break }
+        if ($it.V) { continue }
+        $clave = ([string]$it.P + '|' + [string]$it.S)
+        $hash = [BitConverter]::ToString([Security.Cryptography.MD5]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($clave))).Replace('-', '')
+        $thumb = [IO.Path]::Combine($cache, $hash + '.jpg')
+        if (-not (Test-Path -LiteralPath $thumb)) {
+            $dest = [IO.Path]::Combine($tmp, $hash + [IO.Path]::GetExtension($it.P))
+            $null = Ejecutar ('pull "' + $it.P + '" "' + $dest + '"')
+            if (Test-Path -LiteralPath $dest) {
+                try {
+                    $img = [System.Drawing.Image]::FromFile($dest)
+                    $lado = 220.0
+                    $esc = [Math]::Min($lado / $img.Width, $lado / $img.Height)
+                    $w = [Math]::Max(1, [int]($img.Width * $esc)); $h = [Math]::Max(1, [int]($img.Height * $esc))
+                    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+                    $g = [System.Drawing.Graphics]::FromImage($bmp)
+                    $g.InterpolationMode = 'HighQualityBicubic'
+                    $g.DrawImage($img, 0, 0, $w, $h)
+                    $g.Dispose(); $img.Dispose()
+                    $bmp.Save($thumb, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+                    $bmp.Dispose()
+                } catch {}
+                Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if (Test-Path -LiteralPath $thumb) { $Sync.MiniCola.Enqueue(@{ P = $it.P; F = $thumb }) }
+    }
+}
+
+$tFotosPull = {
+    Log ''
+    $arch = @($Arg.Files); $dest = $Arg.Dest
+    [void][IO.Directory]::CreateDirectory($dest)
+    $i = 0
+    foreach ($p in $arch) {
+        $i++
+        Paso ('Pasando ' + $i + ' de ' + $arch.Count + ' a la PC') ([int](100 * $i / [Math]::Max(1, $arch.Count)))
+        $null = Ejecutar ('pull "' + $p + '" "' + $dest + '"') -EnVivo
+    }
+    Paso ('Listo! ' + $arch.Count + ' pasados a la PC') 100
+}
+
+$tFotosPush = {
+    Log ''
+    $arch = @($Arg.Files); $destF = $Arg.DestF
+    $null = Ejecutar ('shell mkdir -p "' + $destF + '"')
+    $i = 0
+    foreach ($p in $arch) {
+        $i++
+        Paso ('Mandando ' + $i + ' de ' + $arch.Count + ' al celular') ([int](100 * $i / [Math]::Max(1, $arch.Count)))
+        $null = Ejecutar ('push "' + $p + '" "' + $destF + '/"') -EnVivo
+        $nom = [IO.Path]::GetFileName($p)
+        $null = Ejecutar ('shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://' + $destF + '/' + $nom + '"')
+    }
+    Paso ('Listo! ' + $arch.Count + ' mandados al celular') 100
+}
+
+$sFotos = Nueva-Seccion 'Fotos y videos' 'Fotos y videos' 'Pasá fotos y videos entre el celular y la PC.'
+
+$segFotos = New-Segmentos $sFotos 0 70 @(@{ Texto = 'Del celular a la PC'; Valor = 'traer' }, @{ Texto = 'De la PC al celular'; Valor = 'mandar' }) { param($v) Modo-Fotos $v } 36
+Segmentos-Marcar $segFotos 'traer'
+
+# --- Traer (celular -> PC) ---
+$gridFotos = New-Object System.Windows.Forms.Panel
+$gridFotos.BackColor = $cFondo
+Doble-Buffer $gridFotos
+$sFotos.Controls.Add($gridFotos)
+$barGrid = New-Object System.Windows.Forms.Panel
+$barGrid.Width = 4; $barGrid.BackColor = $cAcentoSuave; $barGrid.Visible = $false
+$gridFotos.Controls.Add($barGrid)
+
+$lblFotosVacio = New-Texto 'Tocá "Actualizar" para ver tus fotos y videos.' 0 0 360 24 $fDesc $cTexto2
+$gridFotos.Controls.Add($lblFotosVacio)
+
+$cuadroCarpeta = New-Object System.Windows.Forms.Panel
+$cuadroCarpeta.BackColor = $cPanel
+$cuadroCarpeta.AllowDrop = $true
+Doble-Buffer $cuadroCarpeta
+$cuadroCarpeta.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+    $r = Ruta-Redonda 1 1 ($s.Width - 3) ($s.Height - 3) 16
+    $pb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(24, $cAcento)); $g.FillPath($pb, $r); $pb.Dispose()
+    $pen = New-Object System.Drawing.Pen($cAcento, 2); $pen.DashStyle = 'Dash'; $g.DrawPath($pen, $r); $pen.Dispose(); $r.Dispose()
+    [System.Windows.Forms.TextRenderer]::DrawText($g, [string][char]0xE8B7, $fIconoG, (New-Object System.Drawing.Rectangle(0, 24, $s.Width, 54)), $cAmarillo, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, NoPrefix')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Carpeta en la PC', $fNegrita, (New-Object System.Drawing.Rectangle(10, 84, $s.Width - 20, 22)), $cTexto, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, NoPrefix')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $script:TextoCarpeta, $fChica, (New-Object System.Drawing.Rectangle(12, 108, $s.Width - 24, 34)), $cTexto2, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, WordBreak, NoPrefix')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Soltá acá las fotos', $fChica, (New-Object System.Drawing.Rectangle(10, ($s.Height - 30), $s.Width - 20, 20)), $cAcentoSuave, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, NoPrefix')
+})
+$cuadroCarpeta.Add_DragEnter({ param($s, $e) if ($e.Data.GetDataPresent('OptFotos')) { $e.Effect = [System.Windows.Forms.DragDropEffects]::Copy } })
+$cuadroCarpeta.Add_DragDrop({ param($s, $e) $p = @(([string]$e.Data.GetData('OptFotos')) -split "`n" | Where-Object { $_ }); Pasar-ALaPC $p })
+$sFotos.Controls.Add($cuadroCarpeta)
+
+$btnCambiarCarpeta = New-Boton 'Cambiar carpeta' 130 34
+$btnCambiarCarpeta.Add_Click({
+    $d = New-Object System.Windows.Forms.FolderBrowserDialog
+    $d.Description = 'Elegí a qué carpeta de la PC pasar las fotos'
+    if (Test-Path -LiteralPath $CarpetaFotos) { $d.SelectedPath = $CarpetaFotos }
+    if ($d.ShowDialog() -eq 'OK') { $script:CarpetaElegida = $d.SelectedPath; $script:TextoCarpeta = $d.SelectedPath; $cuadroCarpeta.Invalidate() }
+})
+$sFotos.Controls.Add($btnCambiarCarpeta)
+$btnPasarPC = New-Boton 'Pasar elegidas' 130 34 $true
+$btnPasarPC.Add_Click({ $sel = @($script:SelFotos.Keys); if ($sel.Count -eq 0) { Mostrar-Aviso 'Tocá primero las fotos que quieras pasar.'; return }; Pasar-ALaPC $sel })
+$sFotos.Controls.Add($btnPasarPC)
+$lblConteoFotos = New-Texto '' 0 0 250 20 $fChica $cTexto2
+$sFotos.Controls.Add($lblConteoFotos)
+$btnActFotos = New-Boton 'Actualizar' 110 32
+$btnActFotos.Add_Click({ Cargar-Fotos })
+$sFotos.Controls.Add($btnActFotos)
+
+# --- Mandar (PC -> celular) ---
+$zonaPC = New-Object System.Windows.Forms.Panel
+$zonaPC.BackColor = $cPanel
+$zonaPC.AllowDrop = $true
+$zonaPC.Visible = $false
+Doble-Buffer $zonaPC
+$zonaPC.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+    $r = Ruta-Redonda 1 1 ($s.Width - 3) ($s.Height - 3) 16
+    $pb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(24, $cAcento)); $g.FillPath($pb, $r); $pb.Dispose()
+    $pen = New-Object System.Drawing.Pen($cAcento, 2); $pen.DashStyle = 'Dash'; $g.DrawPath($pen, $r); $pen.Dispose(); $r.Dispose()
+    [System.Windows.Forms.TextRenderer]::DrawText($g, [string][char]0xE898, $fIconoG, (New-Object System.Drawing.Rectangle(0, 40, $s.Width, 60)), $cAcentoSuave, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, NoPrefix')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Arrastrá acá fotos, videos o archivos de tu PC', $fSub, (New-Object System.Drawing.Rectangle(20, 120, $s.Width - 40, 26)), $cTexto, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, NoPrefix')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Se guardan en el celular, en la carpeta Download.', $fChica, (New-Object System.Drawing.Rectangle(20, 150, $s.Width - 40, 22)), $cTexto2, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, NoPrefix')
+})
+$zonaPC.Add_DragEnter({ param($s, $e) if ($e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { $e.Effect = [System.Windows.Forms.DragDropEffects]::Copy } })
+$zonaPC.Add_DragDrop({ param($s, $e) $fs = @($e.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop)); Mandar-AlCelular $fs })
+$sFotos.Controls.Add($zonaPC)
+$btnElegirPC = New-Boton 'Elegir archivos de la PC' 220 36 $true
+$btnElegirPC.Visible = $false
+$btnElegirPC.Add_Click({
+    $d = New-Object System.Windows.Forms.OpenFileDialog
+    $d.Multiselect = $true
+    $d.Title = 'Elegí fotos, videos o archivos para mandar al celular'
+    if ($d.ShowDialog() -eq 'OK') { Mandar-AlCelular @($d.FileNames) }
+})
+$sFotos.Controls.Add($btnElegirPC)
+
+$script:CarpetaElegida = $CarpetaFotos
+$script:TextoCarpeta = $CarpetaFotos
+
+function Modo-Fotos([string]$v) {
+    $traer = ($v -ne 'mandar')
+    foreach ($c in @($gridFotos, $cuadroCarpeta, $btnCambiarCarpeta, $btnPasarPC, $lblConteoFotos, $btnActFotos)) { $c.Visible = $traer }
+    foreach ($c in @($zonaPC, $btnElegirPC)) { $c.Visible = (-not $traer) }
+    if ($traer -and $lblFotosVacio) { $lblFotosVacio.Visible = ($script:TilesFotos.Count -eq 0) }
+    Lay-Fotos
+    if ($traer -and -not $script:FotosCargadas) { Cargar-Fotos }
+}
+
+function Lay-Fotos {
+    $W = $sFotos.ClientSize.Width
+    $H = $sFotos.ClientSize.Height
+    if ($W -lt 60) { return }
+    $y0 = 118
+    $anchoCuadro = 250
+    $gx = 24
+    if ($segFotos.Valor -ne 'mandar') {
+        $gridFotos.SetBounds($gx, $y0, [Math]::Max(120, $W - $gx - $anchoCuadro - 24 - $gx), ($H - $y0 - 16))
+        $cx = $W - $anchoCuadro - $gx
+        $cuadroCarpeta.SetBounds($cx, $y0, $anchoCuadro, 230)
+        $btnCambiarCarpeta.SetBounds($cx, ($y0 + 242), 120, 34)
+        $btnPasarPC.SetBounds(($cx + 128), ($y0 + 242), ($anchoCuadro - 128), 34)
+        $lblConteoFotos.SetBounds($cx, ($y0 + 284), $anchoCuadro, 20)
+        $btnActFotos.SetBounds($gx, ($y0 - 40), 110, 32)
+        $lblFotosVacio.SetBounds(10, 10, ($gridFotos.Width - 20), 24)
+        Grid-Scroll 0
+    } else {
+        $zonaPC.SetBounds($gx, $y0, ($W - 2 * $gx), ($H - $y0 - 80))
+        $btnElegirPC.SetBounds($gx, ($H - 56), 240, 36)
+    }
+}
+$sFotos.Add_Resize({ Lay-Fotos })
+
+function Actualizar-ConteoFotos {
+    $n = @($script:SelFotos.Keys).Count
+    if ($n -eq 0) { $lblConteoFotos.Text = 'Tocá las fotos para elegirlas'; $btnPasarPC.Text = 'Pasar elegidas' }
+    else { $lblConteoFotos.Text = "$n elegidas"; $btnPasarPC.Text = "Pasar $n elegidas" }
+    $btnPasarPC.Invalidate()
+}
+function Refrescar-SelFotos { foreach ($t in @($script:TilesFotos.Values)) { $t.Invalidate() }; Actualizar-ConteoFotos }
+
+function Grid-Scroll([int]$delta) {
+    $vis = $gridFotos.ClientSize.Height
+    if ($vis -lt 10) { return }
+    $cols = [Math]::Max(1, [int](($gridFotos.ClientSize.Width - 12) / 120))
+    $filas = [Math]::Ceiling([double]$script:TilesFotos.Count / $cols)
+    $script:GridH = [int]($filas * 120 + 12)
+    $max = [Math]::Max(0, $script:GridH - $vis)
+    $script:GridOff = [Math]::Max(0, [Math]::Min($max, $script:GridOff + $delta))
+    $i = 0
+    foreach ($t in @($script:OrdenTiles)) {
+        $cx = 6 + ($i % $cols) * 120
+        $cy = 6 + [int]($i / $cols) * 120 - $script:GridOff
+        $t.SetBounds($cx, $cy, 108, 108)
+        $i++
+    }
+    if ($max -gt 0) {
+        $bh = [Math]::Max(30, [int]($vis * $vis / $script:GridH))
+        $barGrid.SetBounds(($gridFotos.ClientSize.Width - 5), [int](($vis - $bh) * $script:GridOff / $max), 4, $bh)
+        $barGrid.Visible = $true; $barGrid.BringToFront()
+    } else { $barGrid.Visible = $false }
+}
+
+function Nueva-Tile($it) {
+    $t = New-Object System.Windows.Forms.Panel
+    $t.Size = New-Object System.Drawing.Size(108, 108)
+    $t.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $t.Tag = @{ P = $it.P; V = $it.V; Img = $null; N = $it.N }
+    Doble-Buffer $t
+    $t.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+        $g.Clear($cFondo)
+        $d = $s.Tag
+        $r = Ruta-Redonda 0 0 ($s.Width - 1) ($s.Height - 1) 10
+        if ($d.Img) {
+            $g.SetClip($r)
+            $iw = $d.Img.Width; $ih = $d.Img.Height
+            $esc = [Math]::Max($s.Width / $iw, $s.Height / $ih)
+            $nw = $iw * $esc; $nh = $ih * $esc
+            $g.DrawImage($d.Img, [single](($s.Width - $nw) / 2), [single](($s.Height - $nh) / 2), [single]$nw, [single]$nh)
+            $g.ResetClip()
+        } else {
+            $g.FillPath((Pincel $cPanel2), $r)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string][char]0xE91B, $fIconos, (New-Object System.Drawing.Rectangle(0, 0, $s.Width, $s.Height)), $cTexto2, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix')
+        }
+        if ($d.V) {
+            $cb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(150, 0, 0, 0))
+            $g.FillEllipse($cb, ($s.Width / 2 - 16), ($s.Height / 2 - 16), 32, 32); $cb.Dispose()
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string][char]0xE768, $fIconos, (New-Object System.Drawing.Rectangle(0, 0, $s.Width, $s.Height)), [System.Drawing.Color]::White, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix')
+        }
+        if ($script:SelFotos.ContainsKey($d.P)) {
+            $pen = New-Object System.Drawing.Pen($cAcento, 3); $g.DrawPath($pen, $r); $pen.Dispose()
+            $g.FillEllipse((Pincel $cAcento), 6, 6, 22, 22)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string][char]0xE73E, $fChica, (New-Object System.Drawing.Rectangle(6, 6, 22, 22)), [System.Drawing.Color]::White, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix')
+        }
+        $r.Dispose()
+    })
+    $t.Add_MouseDown({ param($s, $e) $script:FotoDown = @{ X = $e.X; Y = $e.Y; P = $s.Tag.P; Drag = $false } })
+    $t.Add_MouseMove({
+        param($s, $e)
+        if ($null -eq $script:FotoDown) { return }
+        if ([Math]::Abs($e.X - $script:FotoDown.X) -lt 6 -and [Math]::Abs($e.Y - $script:FotoDown.Y) -lt 6) { return }
+        $script:FotoDown = $null
+        if (-not $script:SelFotos.ContainsKey($s.Tag.P)) { $script:SelFotos.Clear(); $script:SelFotos[$s.Tag.P] = $true; Refrescar-SelFotos }
+        $paths = @($script:SelFotos.Keys) -join "`n"
+        $do = New-Object System.Windows.Forms.DataObject
+        $do.SetData('OptFotos', $paths)
+        [void]$s.DoDragDrop($do, [System.Windows.Forms.DragDropEffects]::Copy)
+    })
+    $t.Add_MouseUp({
+        param($s, $e)
+        if ($null -ne $script:FotoDown -and -not $script:FotoDown.Drag) {
+            if ($script:SelFotos.ContainsKey($s.Tag.P)) { [void]$script:SelFotos.Remove($s.Tag.P) } else { $script:SelFotos[$s.Tag.P] = $true }
+            $s.Invalidate(); Actualizar-ConteoFotos
+        }
+        $script:FotoDown = $null
+    })
+    $t.Add_MouseWheel({ param($s, $e) Grid-Scroll ([int](-$e.Delta / 120 * 80)) })
+    return $t
+}
+
+function Construir-Grilla {
+    foreach ($t in @($script:TilesFotos.Values)) { $gridFotos.Controls.Remove($t); $t.Dispose() }
+    $script:TilesFotos = @{}
+    $script:OrdenTiles = New-Object System.Collections.ArrayList
+    $script:SelFotos = @{}
+    $script:GridOff = 0
+    foreach ($it in @($Sync.Datos)) {
+        $t = Nueva-Tile $it
+        $gridFotos.Controls.Add($t)
+        $script:TilesFotos[$it.P] = $t
+        [void]$script:OrdenTiles.Add($t)
+    }
+    $lblFotosVacio.Visible = ($script:TilesFotos.Count -eq 0)
+    if ($script:TilesFotos.Count -eq 0) { $lblFotosVacio.Text = 'No encontré fotos ni videos (¿el celular está conectado?).' }
+    Actualizar-ConteoFotos
+    Grid-Scroll 0
+}
+
+function Cargar-Fotos {
+    if ($Sync.Ocupado) { return }
+    if (-not (Iniciar-Tarea $tFotosListar $null {
+        Construir-Grilla
+        $script:FotosCargadas = $true
+        Iniciar-Mini
+    })) { return }
+}
+
+function Iniciar-Mini {
+    if ($script:Mini) { return }
+    $Sync.MediaFotos = @($Sync.Datos)
+    $Sync.PararMini = $false
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.Open()
+    $rs.SessionStateProxy.SetVariable('Sync', $Sync)
+    $rs.SessionStateProxy.SetVariable('AdbPath', $AdbPath)
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    $null = $ps.AddScript($Ayudantes.ToString() + "`n" + $tFotosMini.ToString())
+    $script:Mini = @{ PS = $ps; RS = $rs; H = $ps.BeginInvoke() }
+}
+
+function Pasar-ALaPC($paths) {
+    $p = @($paths | Where-Object { $_ })
+    if ($p.Count -eq 0) { return }
+    $null = Iniciar-Tarea $tFotosPull @{ Files = $p; Dest = $script:CarpetaElegida } {
+        Mostrar-Aviso ('Listo. Las fotos quedaron en:' + "`n" + $script:CarpetaElegida)
+    }
+}
+
+function Mandar-AlCelular($archivos) {
+    $fs = @($archivos | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+    if ($fs.Count -eq 0) { Mostrar-Aviso 'No elegiste archivos (o arrastraste una carpeta en vez de archivos).'; return }
+    $null = Iniciar-Tarea $tFotosPush @{ Files = $fs; DestF = '/sdcard/Download' } {
+        Mostrar-Aviso 'Listo. Los archivos quedaron en el celular, en la carpeta Download.'
+    }
+}
+
+
+# ==========================================================
 #   Lógica de la ventana
 # ==========================================================
 $script:SeccionActual = $null
@@ -3654,6 +4031,7 @@ function Mostrar-Seccion([string]$nombre) {
     }
     Aplicar-Layout
     switch ($nombre) {
+        'Fotos y videos' { Modo-Fotos $segFotos.Valor; if (-not $script:FotosCargadas) { Cargar-Fotos } }
         'Apps' { Auto-CargarApps $pestApps.Actual }
         'Velocidad' { Auto-CargarApps $pestVel.Actual }
         'Batería' { Auto-CargarApps $pestBat.Actual }
@@ -4940,6 +5318,16 @@ $reloj.Add_Tick({
         $script:Refresco = $null
         if ($script:RefrescoViejo) { $script:RefrescoViejo = $false; Iniciar-Refresco } else { Llenar-Estado }
     }
+    $mm = $null
+    $puso = $false
+    while ($Sync.MiniCola.TryDequeue([ref]$mm)) {
+        $tt = $script:TilesFotos[$mm.P]
+        if ($tt) { try { $by = [IO.File]::ReadAllBytes($mm.F); $ms = New-Object System.IO.MemoryStream(,$by); $tt.Tag.Img = [System.Drawing.Image]::FromStream($ms); $tt.Invalidate() } catch {} }
+    }
+    if ($script:Mini -and $script:Mini.H.IsCompleted) {
+        try { $null = $script:Mini.PS.EndInvoke($script:Mini.H) } catch {}
+        $script:Mini.PS.Dispose(); $script:Mini.RS.Close(); $script:Mini = $null
+    }
     if ($script:SondeoNotif -and $script:SondeoNotif.H.IsCompleted) {
         try { $null = $script:SondeoNotif.PS.EndInvoke($script:SondeoNotif.H) } catch {}
         $script:SondeoNotif.PS.Dispose()
@@ -5176,6 +5564,7 @@ function Refrescar-Desplazables { foreach ($st in @($script:Desp.Values)) { if (
 $script:DespListo = $true
 
 $form.Add_FormClosed({
+    try { $Sync.PararMini = $true } catch {}
     try { $reloj.Stop() } catch {}
     try { $relojConexion.Stop() } catch {}
     try { $icono.Visible = $false; $icono.Dispose() } catch {}

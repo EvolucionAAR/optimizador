@@ -1,4 +1,3 @@
-- Lo que más consume: debajo de cada programa conocido dice qué es
-- Pasando el mouse por encima: para qué sirve y si conviene cerrarlo
-- También en Rendimiento: Abierto ahora y Arranque
-- Arreglado: contenido cortado o apretado al cambiar de pestaña o de tamaño
+Versión 1.3.0
+
+Nuevo en Celular: "Fotos y videos". Mirá tus fotos y videos del celular con miniaturas reales y pasalos a la PC arrastrándolos a la carpeta (o con "Pasar elegidas"). También al revés: arrastrá o elegí archivos de la PC para mandarlos al celular.

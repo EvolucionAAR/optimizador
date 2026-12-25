@@ -2159,6 +2159,69 @@ $tMiRed = {
     Paso ('Listo! ' + $res.Count + ' aparatos en tu red') 100
 }
 
+# ---------- Qué usa internet (en vivo) ----------
+$tNetUso = {
+    Log ''
+    Paso 'Viendo qué programas usan internet' 25
+    $conns = @()
+    try { $conns += @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue) } catch {}
+    try { $conns += @(Get-NetTCPConnection -State SynSent -ErrorAction SilentlyContinue) } catch {}
+    $porPid = @{}
+    foreach ($con in $conns) {
+        $ra = [string]$con.RemoteAddress
+        if ($ra -eq '127.0.0.1' -or $ra -eq '::1' -or $ra -eq '0.0.0.0' -or $ra -eq '::' -or $ra -like 'fe80:*') { continue }
+        $pd = [int]$con.OwningProcess
+        if ($pd -le 4) { continue }
+        if (-not $porPid.ContainsKey($pd)) { $porPid[$pd] = @{ N = 0; Hosts = @{} } }
+        $porPid[$pd].N++
+        $porPid[$pd].Hosts[$ra] = 1
+    }
+    $res = New-Object System.Collections.ArrayList
+    foreach ($pd in $porPid.Keys) {
+        $nombre = ''; $ruta = ''
+        try { $p = Get-Process -Id $pd -ErrorAction Stop; $nombre = [string]$p.ProcessName; try { $ruta = [string]$p.Path } catch {} } catch {}
+        if (-not $nombre) { continue }
+        $esSis = ($nombre -match '^(svchost|System|Idle|lsass|services|wininit|csrss|smss|winlogon|dwm|MemCompression|RuntimeBroker|SearchHost|SearchApp|conhost|dasHost|spoolsv)$')
+        [void]$res.Add(@{ PD = $pd; N = $nombre; Ruta = $ruta; Con = $porPid[$pd].N; Hosts = $porPid[$pd].Hosts.Count; Sis = $esSis })
+    }
+    $cortados = 0
+    try { $cortados = @(Get-NetFirewallRule -DisplayName 'Optimizador bloqueo:*' -ErrorAction SilentlyContinue).Count } catch {}
+    $Sync.Datos = @{ Lista = @($res | Sort-Object @{ Expression = { $_.Con }; Descending = $true }); Cortados = [int]($cortados / 2) }
+    Paso ('Listo! ' + $res.Count + ' programas usando internet') 100
+}
+$tNetCortar = {
+    Log ''
+    $arch = @($Arg); $i = 0
+    foreach ($a in $arch) {
+        $i++
+        Paso ('Cortando internet a ' + $a.N + ' (' + $i + ' de ' + $arch.Count + ')') ([int](100 * $i / [Math]::Max(1, $arch.Count)))
+        if (-not $a.Ruta) { Log ('   No se pudo con ' + $a.N + ' (no tiene una ubicación clara)'); continue }
+        $disp = 'Optimizador bloqueo: ' + $a.N
+        try {
+            $null = New-NetFirewallRule -DisplayName $disp -Direction Outbound -Program $a.Ruta -Action Block -Profile Any -ErrorAction Stop
+            $null = New-NetFirewallRule -DisplayName $disp -Direction Inbound -Program $a.Ruta -Action Block -Profile Any -ErrorAction Stop
+            Log ('   Internet cortado: ' + $a.N)
+        } catch { Log ('   No se pudo cortar: ' + $a.N) }
+    }
+    Paso 'Listo! Internet cortado' 100
+}
+$tNetReactivar = {
+    Log ''
+    Paso 'Reactivando el internet de los programas' 40
+    try { Get-NetFirewallRule -DisplayName 'Optimizador bloqueo:*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue } catch {}
+    Paso 'Listo! Internet reactivado' 100
+}
+$tNetCerrar = {
+    Log ''
+    $arch = @($Arg); $i = 0
+    foreach ($a in $arch) {
+        $i++
+        Paso ('Cerrando ' + $a.N + ' (' + $i + ' de ' + $arch.Count + ')') ([int](100 * $i / [Math]::Max(1, $arch.Count)))
+        try { Stop-Process -Id $a.PD -Force -ErrorAction Stop; Log ('   Cerrado: ' + $a.N) } catch { Log ('   No se pudo cerrar: ' + $a.N) }
+    }
+    Paso 'Listo! Programas cerrados' 100
+}
+
 # ---------- Apps que vienen con Windows ----------
 $tAppsWin = {
     Log ''
@@ -4302,7 +4365,7 @@ $aJuegos.Actualizar.Text = 'Agregar a mano'
 #   SECCIÓN: Internet
 # ==========================================================
 $sNet = Nueva-Seccion 'Internet' 'Internet' 'Medí tu conexión, cambiá el DNS y bloqueá páginas.'
-$pestNet = New-Pestanas $sNet 70 @('Prueba', 'DNS', 'Bloquear webs', 'Mi red', 'Reparar')
+$pestNet = New-Pestanas $sNet 70 @('Prueba', 'DNS', 'Bloquear webs', 'En vivo', 'Mi red', 'Reparar')
 $sub = $pestNet.Paneles['Prueba']
 $btnPrueba = New-Boton 'Probar mi conexión' 400 52 $true
 $btnPrueba.Font = $fSub
@@ -4405,6 +4468,61 @@ $sub = $pestNet.Paneles['Reparar']
 $null = Agregar-Fila $sub 0 'Limpiar DNS' 'Borra la memoria de direcciones. Sirve si una página no abre o abre una vieja.' $tRedFlush
 $null = Agregar-Fila $sub 58 'Renovar conexión' 'Pide una dirección nueva al router. Se corta internet unos segundos.' $tRedRenovar
 $btnRedReset = Agregar-Fila $sub 116 'Reiniciar la red de Windows' 'Para cuando internet anda mal y nada lo arregla. Después hay que reiniciar la PC.'
+
+# --- En vivo: qué programas usan internet ahora ---
+$sub = $pestNet.Paneles['En vivo']
+$btnNetAct = New-Boton 'Actualizar' 400 46 $true
+$sub.Controls.Add((Reg $btnNetAct 'full'))
+$lblNetInfo = New-Texto 'Programas que están usando internet ahora (incluye los que mandan datos). Marcá los que quieras y cerralos o cortales el internet. Todo se puede reactivar.' 0 54 400 40 $fDesc $cTexto2
+$sub.Controls.Add((Reg $lblNetInfo 'full'))
+$listaNet = New-ListaLinda $true 48 $fNormal 'Tocá "Actualizar" para ver qué programas están usando internet.'
+$listaNet.Location = New-Object System.Drawing.Point(0, 98)
+$sub.Controls.Add((Reg $listaNet 'full' 0 110))
+$btnNetCortar = New-Boton 'Cortarles el internet' 200 44 $true
+$sub.Controls.Add((Reg $btnNetCortar 'h0' 100))
+$btnNetCerrar = New-Boton 'Cerrar las marcadas' 200 44
+$sub.Controls.Add((Reg $btnNetCerrar 'h1' 100))
+$btnNetTodas = New-Boton 'Marcar todas' 200 44
+$sub.Controls.Add((Reg $btnNetTodas 'h0' 48))
+$listaNet.Tag.BtnTodas = $btnNetTodas
+$btnNetReact = New-Boton 'Reactivar internet' 200 44
+$sub.Controls.Add((Reg $btnNetReact 'h1' 48))
+
+function Llenar-Net {
+    $d = $Sync.Datos
+    if (-not $d) { return }
+    $items = @()
+    foreach ($a in @($d.Lista)) {
+        if (-not $a) { continue }
+        $s2 = [string]$a.Con + ' conexión'; if ($a.Con -ne 1) { $s2 = [string]$a.Con + ' conexiones' }
+        if ($a.Hosts -gt 1) { $s2 += ' · a ' + $a.Hosts + ' servidores' }
+        $eti = 'activo'; $col = $cVerde
+        if ($a.Sis) { $eti = 'Windows'; $col = $cTexto2 }
+        $items += , @{ T = [string]$a.N; S = $s2; E = $eti; C = $col; D = $a }
+    }
+    Lista-Poner $listaNet $items
+    $n = [int]$d.Cortados
+    if ($n -gt 0) { $btnNetReact.Text = 'Reactivar internet (' + $n + ')' } else { $btnNetReact.Text = 'Reactivar internet' }
+    $btnNetReact.Invalidate()
+}
+$btnNetAct.Add_Click({ $null = Iniciar-Tarea $tNetUso $null { Llenar-Net } })
+$btnNetTodas.Add_Click({ Lista-MarcarTodas $listaNet })
+$btnNetCortar.Add_Click({
+    $sel = @(Lista-Marcadas $listaNet)
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Primero marcá los programas a los que querés cortarles el internet.'; return }
+    $script:NetSel = $sel
+    Mostrar-Confirmacion ('¿Cortarle el internet a ' + $sel.Count + ' programa(s)?' + "`n`n" + 'No se cierran: siguen abiertos pero sin internet. Lo reactivás cuando quieras con "Reactivar internet".') 'Sí, cortar' { $null = Iniciar-Tarea $tNetCortar $script:NetSel { Iniciar-Tarea $tNetUso $null { Llenar-Net } } }
+})
+$btnNetCerrar.Add_Click({
+    $sel = @(Lista-Marcadas $listaNet)
+    if ($sel.Count -eq 0) { Mostrar-Aviso 'Primero marcá los programas que querés cerrar.'; return }
+    $haySis = $false; foreach ($x in $sel) { if ($x.Sis) { $haySis = $true } }
+    $adv = ''
+    if ($haySis) { $adv = "`n`nOjo: marcaste componentes de Windows. Cerrarlos puede hacer que algo deje de andar hasta reiniciar la PC." }
+    $script:NetSel = $sel
+    Mostrar-Confirmacion ('¿Cerrar ' + $sel.Count + ' programa(s)?' + "`n`nSi tenés algo sin guardar ahí, se pierde. Guardalo antes." + $adv) 'Sí, cerrar' { $null = Iniciar-Tarea $tNetCerrar $script:NetSel { Iniciar-Tarea $tNetUso $null { Llenar-Net } } }
+})
+$btnNetReact.Add_Click({ $null = Iniciar-Tarea $tNetReactivar $null { Iniciar-Tarea $tNetUso $null { Llenar-Net } } })
 
 # ==========================================================
 #   SECCIÓN: Productividad

@@ -1,3 +1,3 @@
-Versión 1.3.1
+Versión 1.3.2
 
-Nuevo en PC: en la pantalla de inicio (Resumen > Estado), la tarjeta "Tu equipo" ahora muestra en vivo la temperatura del procesador y el uso de internet (bajada y subida). Si tu PC no informa la temperatura, aparece "No disponible".
+Nuevo en PC: en Internet hay una pestaña "En vivo" que muestra qué programas están usando internet ahora mismo (incluidos los que mandan datos). Podés marcarlos y cerrarlos, o cortarles el internet con un clic. Todo se puede reactivar después.

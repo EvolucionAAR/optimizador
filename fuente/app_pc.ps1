@@ -2144,16 +2144,42 @@ $tMiRed = {
     foreach ($v in $vecinos) { $ips[$v.IPAddress] = $v.LinkLayerAddress }
     foreach ($k in $vivos.Keys) { if (-not $ips.ContainsKey($k)) { $ips[$k] = '' } }
     $ips[$miIp] = ''
+    # Memoria de marcas ya averiguadas, para que la próxima vez sea al toque
+    $cacheDir = [IO.Path]::Combine($env:LOCALAPPDATA, 'OptimizadorPC'); [void][IO.Directory]::CreateDirectory($cacheDir)
+    $cacheFile = [IO.Path]::Combine($cacheDir, 'marcas.json')
+    $cache = @{}
+    try { if (Test-Path -LiteralPath $cacheFile) { $o = Get-Content -LiteralPath $cacheFile -Raw -ErrorAction Stop | ConvertFrom-Json; foreach ($pp in $o.PSObject.Properties) { $cache[$pp.Name] = [string]$pp.Value } } } catch {}
     $res = New-Object System.Collections.ArrayList
+    $total = @($ips.Keys).Count; $hechos = 0
     foreach ($ip in $ips.Keys) {
+        $hechos++
+        $Sync.Progreso = [int](70 + 28 * $hechos / [Math]::Max(1, $total))
         $nom = ''
-        try { $tk = [System.Net.Dns]::GetHostEntryAsync($ip); if ($tk.Wait(800)) { $nom = $tk.Result.HostName } } catch {}
+        try { $tk = [System.Net.Dns]::GetHostEntryAsync($ip); if ($tk.Wait(700)) { $nom = [string]$tk.Result.HostName } } catch {}
+        if ($nom) { $nom = $nom.Split('.')[0]; if ($nom -match '^[0-9\.]+$') { $nom = '' } }
+        $mac = [string]$ips[$ip]
+        $priv = $false
+        if ($mac -and $mac.Length -ge 2 -and ([Convert]::ToInt32($mac.Substring(0, 2), 16) -band 2)) { $priv = $true }
+        $marca = ''
+        if ($mac -and $mac.Length -ge 8 -and -not $priv) {
+            $oui = $mac.Substring(0, 8).ToUpper()
+            if ($cache.ContainsKey($oui)) { $marca = $cache[$oui] }
+            else {
+                Paso ('Viendo la marca de ' + $ip) ([int]$Sync.Progreso)
+                try { $marca = [string](Invoke-RestMethod -Uri ('https://api.macvendors.com/' + $oui) -TimeoutSec 5 -ErrorAction Stop) }
+                catch {
+                    $cod = 0; try { $cod = [int]$_.Exception.Response.StatusCode.value__ } catch {}
+                    if ($cod -eq 429) { Start-Sleep -Milliseconds 1500; try { $marca = [string](Invoke-RestMethod -Uri ('https://api.macvendors.com/' + $oui) -TimeoutSec 5 -ErrorAction Stop) } catch {} }
+                }
+                if ($marca) { $cache[$oui] = $marca }
+                Start-Sleep -Milliseconds 1100
+            }
+        }
         $tipo = 'Aparato'
         if ($ip -eq $miIp) { $tipo = 'Esta PC' } elseif ($ip -eq $gw) { $tipo = 'Router' }
-        $mac = [string]$ips[$ip]
-        if ($mac -and $mac.Length -ge 2 -and ([Convert]::ToInt32($mac.Substring(0, 2), 16) -band 2)) { $tipo = $tipo + ' (dirección privada: celular o tablet)' }
-        [void]$res.Add(@{ Ip = $ip; Mac = $mac; Nom = $nom; Tipo = $tipo; Orden = [int]($ip.Split('.')[-1]) })
+        [void]$res.Add(@{ Ip = $ip; Mac = $mac; Nom = $nom; Marca = $marca; Tipo = $tipo; Priv = $priv; Orden = [int]($ip.Split('.')[-1]) })
     }
+    try { ($cache | ConvertTo-Json) | Set-Content -LiteralPath $cacheFile -Encoding UTF8 -ErrorAction SilentlyContinue } catch {}
     $Sync.Datos = @($res | Sort-Object { $_.Orden })
     Log ('   Se encontraron ' + $res.Count + ' aparatos. Si hay alguno que no reconocés, cambiá la contraseña del WiFi.')
     Paso ('Listo! ' + $res.Count + ' aparatos en tu red') 100
@@ -4459,7 +4485,7 @@ $listaWebs.Tag.BtnTodas = $btnTodasWebs
 $sub = $pestNet.Paneles['Mi red']
 $btnMiRed = New-Boton 'Buscar aparatos conectados' 400 46 $true
 $sub.Controls.Add((Reg $btnMiRed 'full'))
-$listaRed = New-ListaLinda $false 44 $fNormal 'Tocá el botón para ver qué celulares, PCs, televisores y otros aparatos están en tu red.'
+$listaRed = New-ListaLinda $false 56 $fNormal 'Tocá el botón para ver qué celulares, PCs, televisores y otros aparatos están en tu red.'
 $listaRed.Location = New-Object System.Drawing.Point(0, 56)
 $sub.Controls.Add((Reg $listaRed 'full' 0 30))
 $sub.Controls.Add((Reg (New-Texto 'Si ves algo que no reconocés, cambiá la contraseña del WiFi desde la configuración del router.' 0 0 400 24 $fChica $cTexto2) 'full' 26))
@@ -6091,10 +6117,14 @@ $btnMiRed.Add_Click({
         $items = @()
         foreach ($a in @($Sync.Datos)) {
             if (-not $a) { continue }
-            $nom = $a.Nom; if (-not $nom) { $nom = 'Sin nombre' }
-            $txt = $nom + '   ·   ' + $a.Ip; if ($a.Mac) { $txt += '   ·   ' + $a.Mac }
-            $c = $cTexto2; if ($a.Tipo -like 'Esta PC*') { $c = $cVerde } elseif ($a.Tipo -like 'Router*') { $c = $cAcentoSuave }
-            $items += , @{ T = $txt; E = $a.Tipo; C = $c }
+            $tit = ''
+            if ($a.Nom) { $tit = $a.Nom } elseif ($a.Marca) { $tit = $a.Marca } elseif ($a.Priv) { $tit = 'Celular o tablet' } else { $tit = 'Aparato' }
+            $sub = $a.Ip
+            if ($a.Marca -and $a.Marca -ne $tit) { $sub += '   ·   ' + $a.Marca }
+            if ($a.Priv) { $sub += '   ·   celular/tablet' }
+            if ($a.Mac) { $sub += '   ·   ' + $a.Mac }
+            $c = $cTexto2; if ($a.Tipo -eq 'Esta PC') { $c = $cVerde } elseif ($a.Tipo -eq 'Router') { $c = $cAcentoSuave }
+            $items += , @{ T = $tit; S = $sub; E = $a.Tipo; C = $c; D = $a }
         }
         Lista-Poner $listaRed $items
     }

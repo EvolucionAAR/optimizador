@@ -1318,7 +1318,10 @@ $tBloquear = {
     foreach ($d in $nuevas) { Log ('   Bloqueada: ' + $d) }
     $ya = @($Arg).Count - $nuevas.Count
     if ($ya -gt 0) { Log ('   ' + $ya + ' ya estaban bloqueadas o no eran páginas válidas.') }
-    Log '   Si tenés el navegador abierto, cerralo y abrilo para que se note.'
+    # Apagar el "DNS seguro" de los navegadores para que no puedan saltear el bloqueo
+    Activar-Ajuste 'doh'
+    Log '   Se apagó el DNS seguro de los navegadores para que no puedan saltear el bloqueo.'
+    Log '   IMPORTANTE: cerrá el navegador POR COMPLETO (incluido el icono al lado del reloj) y volvé a abrirlo para que el bloqueo tenga efecto.'
     Paso ('Listo! Se bloquearon ' + $nuevas.Count + ' páginas nuevas') 100
 }
 $tDesbloquear = {

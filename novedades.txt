@@ -1,3 +1,3 @@
-Versión 1.3.5
+Versión 1.3.6
 
-En "Bloquear webs" se sumó la categoría "Mensajería" para bloquear Telegram de un toque. Recordá: Erome ya está en la categoría "Adultos". Y a cualquiera de estos le podés poner el candado para que quede bloqueado de forma permanente.
+Arreglo importante: cuando bloqueás una página, ahora la app apaga sola el "DNS seguro" de los navegadores (Chrome, Edge, Brave, Firefox), que era por lo que algunos sitios (como Erome) seguían abriendo igual. Acordate de cerrar el navegador por completo y volver a abrirlo.

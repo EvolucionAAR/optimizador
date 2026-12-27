@@ -1311,7 +1311,7 @@ $tDns = {
         }
         Guardar-Originales $o
         # Si es el DNS Familiar (filtra adultos), hay que apagar el DNS seguro del navegador para que no lo saltee
-        if ((@($Arg.S) -join ',') -like '94.140.14.15*') {
+        if ((@($Arg.S) -join ',') -like '208.67.222.123*') {
             Activar-Ajuste 'doh'
             Log '   Se apagó el DNS seguro de los navegadores para que no puedan saltear el filtro.'
             Log '   Cerrá el navegador por completo (incluido el icono al lado del reloj) y volvé a abrirlo.'
@@ -4448,7 +4448,7 @@ $DnsOpciones = @(
     @{ N = 'Rápido (Cloudflare)'; S = @('1.1.1.1', '1.0.0.1'); D = 'Suele abrir las páginas más rápido y es más privado.' }
     @{ N = 'Google'; S = @('8.8.8.8', '8.8.4.4'); D = 'Rápido y estable.' }
     @{ N = 'Sin publicidad (AdGuard)'; S = @('94.140.14.14', '94.140.15.15'); D = 'Bloquea gran parte de la publicidad en todos los programas.' }
-    @{ N = 'Familiar (AdGuard)'; S = @('94.140.14.15', '94.140.15.16'); D = 'Bloquea publicidad y páginas para adultos.' }
+    @{ N = 'Familiar (bloquea adultos)'; S = @('208.67.222.123', '208.67.220.123'); D = 'Bloquea las páginas para adultos. No restringe YouTube ni Google.' }
 )
 $botonesDns = @{}
 $yd = 50
@@ -4457,7 +4457,7 @@ foreach ($o in $DnsOpciones) {
     $b.Tag = $o
     $b.Add_Click({
         $script:DnsElegido = $this.Tag
-        if ((Es-DnsFamiliar) -and ($this.Tag.S -join ',') -notlike '94.140.14.15*') { Pedir-Clave 'Cambiar el DNS "Familiar" deja ver páginas para adultos. Hace falta la contraseña.' { $null = Iniciar-Tarea $tDns @{ N = $script:DnsElegido.N; S = $script:DnsElegido.S } } }
+        if ((Es-DnsFamiliar) -and ($this.Tag.S -join ',') -notlike '208.67.222.123*') { Pedir-Clave 'Cambiar el DNS "Familiar" deja ver páginas para adultos. Hace falta la contraseña.' { $null = Iniciar-Tarea $tDns @{ N = $script:DnsElegido.N; S = $script:DnsElegido.S } } }
         else { $null = Iniciar-Tarea $tDns @{ N = $this.Tag.N; S = $this.Tag.S } }
     })
     $botonesDns[($o.S -join ',')] = $b
@@ -5996,7 +5996,7 @@ function Mostrar-EstadoClave {
 $btnClave.Add_Click({
     if (Hay-Clave) { Pedir-Clave 'Para cambiar o quitar la contraseña, primero escribí la actual.' { Crear-Clave } } else { Crear-Clave }
 })
-function Es-DnsFamiliar { return ([string]$Sync.EstadoVivo.DNS -like '94.140.14.15*') }
+function Es-DnsFamiliar { return ([string]$Sync.EstadoVivo.DNS -like '208.67.222.123*') }
 
 # ==========================================================
 #   Opciones nuevas

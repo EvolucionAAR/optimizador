@@ -979,7 +979,7 @@ $tInstalar = {
 $tBloqEstado = {
     $modo = (Ejecutar 'shell settings get global private_dns_mode') -join ''
     $esp = (Ejecutar 'shell settings get global private_dns_specifier') -join ''
-    $filtro = (($modo -match 'hostname') -and ($esp -match 'adguard'))
+    $filtro = (($modo -match 'hostname') -and ($esp -match 'cleanbrowsing'))
     $tg = (Ejecutar 'shell pm list packages org.telegram') -join ' '
     $hayTg = ($tg -match 'package:')
     $Sync.Datos = @{ Filtro = $filtro; Telegram = $hayTg }
@@ -989,7 +989,7 @@ $tBloqAdultos = {
     if ($Arg.On) {
         Paso 'Activando el filtro de contenido adulto' 40
         $null = Ejecutar 'shell settings put global private_dns_mode hostname'
-        $null = Ejecutar 'shell settings put global private_dns_specifier family.adguard-dns.com'
+        $null = Ejecutar 'shell settings put global private_dns_specifier adult-filter-dns.cleanbrowsing.org'
         Log '   Filtro activado: bloquea sitios para adultos (Erome y similares) en WiFi y datos.'
         Paso 'Listo! Filtro activado' 100
     } else {
@@ -3577,7 +3577,7 @@ $DnsOpciones = @(
     @{ H = 'one.one.one.one'; T = 'Rápido (Cloudflare)'; D = 'Suele abrir las páginas más rápido y es más privado.' }
     @{ H = 'dns.google'; T = 'Google'; D = 'Rápido y estable.' }
     @{ H = 'dns.adguard-dns.com'; T = 'Sin publicidad (AdGuard)'; D = 'Bloquea gran parte de la publicidad en apps y páginas.' }
-    @{ H = 'family.adguard-dns.com'; T = 'Familiar (AdGuard)'; D = 'Bloquea publicidad y páginas para adultos.' }
+    @{ H = 'adult-filter-dns.cleanbrowsing.org'; T = 'Familiar (bloquea adultos)'; D = 'Bloquea las páginas para adultos. No restringe YouTube ni Google.' }
 )
 $botonesDns = @{}
 $yd = 50

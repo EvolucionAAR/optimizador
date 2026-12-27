@@ -1,3 +1,3 @@
-Versión 1.4.2
+Versión 1.4.3
 
-El cartel de "no se pudo bloquear" ahora muestra el mensaje exacto de Windows y verifica de verdad si el bloqueo quedó guardado. Si sigue sin bloquear, sacale una foto al cartel y pasámela.
+Arreglo del filtro familiar: el DNS que usaba (AdGuard Family) además de bloquear adultos restringía YouTube y te tapaba videos normales. Se cambió por uno que bloquea solo el contenido adulto y NO toca YouTube ni Google. En la PC: Internet > DNS > "Familiar (bloquea adultos)".

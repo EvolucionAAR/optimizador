@@ -694,19 +694,25 @@ Asegurar ([string]$cfg.Decoy) ([string]$cfg.Guardian) 1
     function Bajar-ListaGrande([string]$cat) {
         $a = [System.IO.Path]::Combine($DirListas, $cat + '.txt')
         if ((Test-Path -LiteralPath $a) -and ((Get-Date) - (Get-Item -LiteralPath $a).LastWriteTime).TotalDays -lt 7) { return $true }
-        try {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            $wc = New-Object System.Net.WebClient
-            $txt = $wc.DownloadString($UrlListas[$cat])
-            $doms = New-Object 'System.Collections.Generic.HashSet[string]'
-            foreach ($l in ($txt -split "`n")) {
-                if ($l -match '^\s*0\.0\.0\.0\s+([A-Za-z0-9][A-Za-z0-9\.\-_]*\.[A-Za-z]{2,})\s*(#.*)?$') { [void]$doms.Add($matches[1].ToLower()) }
-            }
-            if ($doms.Count -lt 500) { return (Test-Path -LiteralPath $a) }
-            [void][System.IO.Directory]::CreateDirectory($DirListas)
-            [System.IO.File]::WriteAllLines($a, [string[]]@($doms))
-            return $true
-        } catch { return (Test-Path -LiteralPath $a) }
+        # Se prueban varios lugares de descarga: si GitHub falla, se usa un espejo (jsDelivr)
+        $urls = @($UrlListas[$cat], ($UrlListas[$cat] -replace 'https://raw\.githubusercontent\.com/StevenBlack/hosts/master/', 'https://cdn.jsdelivr.net/gh/StevenBlack/hosts@master/'))
+        foreach ($url in $urls) {
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                $wc = New-Object System.Net.WebClient
+                $wc.Headers.Add('User-Agent', 'Mozilla/5.0')
+                $txt = $wc.DownloadString($url)
+                $doms = New-Object 'System.Collections.Generic.HashSet[string]'
+                foreach ($l in ($txt -split "`n")) {
+                    if ($l -match '^\s*0\.0\.0\.0\s+([A-Za-z0-9][A-Za-z0-9\.\-_]*\.[A-Za-z]{2,})\s*(#.*)?$') { [void]$doms.Add($matches[1].ToLower()) }
+                }
+                if ($doms.Count -lt 500) { continue }
+                [void][System.IO.Directory]::CreateDirectory($DirListas)
+                [System.IO.File]::WriteAllLines($a, [string[]]@($doms))
+                return $true
+            } catch { }
+        }
+        return (Test-Path -LiteralPath $a)
     }
     # Recordar qué versión de la lista completa ya se le pasó al guardián
     function Marcar-ListaSincronizada([string]$cat) { try { [System.IO.File]::WriteAllText([System.IO.Path]::Combine($DirListas, $cat + '.sync'), (Get-Date).ToString('o')) } catch {} }
@@ -1384,7 +1390,7 @@ $tListaGrande = {
     $cat = [string]$Arg.Cat
     if ($Arg.On) {
         Paso ('Bajando la lista completa de ' + $Arg.Nombre) -1
-        if (-not (Bajar-ListaGrande $cat)) { Log '   No se pudo bajar la lista. Revisá la conexión a internet.'; Paso 'No se pudo bajar la lista' 100; return }
+        if (-not (Bajar-ListaGrande $cat)) { Log '   Los sitios principales quedaron bloqueados igual.'; Log '   Solo falló la lista extra (los miles de sitios adicionales), porque la red no la dejó bajar. Probá de nuevo más tarde.'; Paso 'Sitios principales bloqueados (faltó la lista extra)' 100; return }
         $doms = Leer-ListaGrande $cat
         Paso ('Bloqueando ' + $doms.Count + ' páginas') 60
         $n = Bloquear-Lista $doms ('OptimizadorPC-' + $cat)

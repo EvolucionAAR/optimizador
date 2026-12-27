@@ -1,3 +1,3 @@
-Versión 1.4.0
+Versión 1.4.1
 
-Dos mejoras en el bloqueo: al poner el DNS "Familiar" ahora también se apaga el DNS seguro del navegador (si no, Brave lo saltea) y se limpia la caché de DNS. Y los bloqueos con candado ahora también tapan los subdominios (es., m., etc.).
+Si al bloquear una página no se podía guardar en Windows (por la protección contra ransomware o un antivirus), antes quedaba en "Sin bloquear" sin avisar. Ahora la app reintenta y, si no puede, te muestra un cartel claro con cómo solucionarlo.

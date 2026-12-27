@@ -392,13 +392,20 @@ $Ayudantes = {
     function Escribir-Hosts($lineas) {
         $copia = $RutaHosts + '.copia-optimizador'
         if (-not (Test-Path -LiteralPath $copia)) { try { Copy-Item -LiteralPath $RutaHosts -Destination $copia -Force } catch {} }
-        # Si está blindado, el programa lo abre un momento para escribir y lo vuelve a cerrar
-        $null = Correr 'takeown.exe' ('/F "' + $RutaHosts + '" /A')
-        $null = Correr 'icacls.exe' ('"' + $RutaHosts + '" /grant *S-1-5-32-544:F /Q')
-        try { (Get-Item -LiteralPath $RutaHosts -Force).Attributes = 'Normal' } catch {}
-        [System.IO.File]::WriteAllLines($RutaHosts, [string[]]$lineas, (New-Object System.Text.ASCIIEncoding))
+        # Si está blindado o protegido, se reintenta recuperando permisos
+        $ok = $false; $err = ''
+        for ($intento = 0; $intento -lt 3 -and -not $ok; $intento++) {
+            $null = Correr 'takeown.exe' ('/F "' + $RutaHosts + '" /A')
+            $null = Correr 'icacls.exe' ('"' + $RutaHosts + '" /grant *S-1-5-32-544:F /Q')
+            if ($intento -ge 1) { $null = Correr 'icacls.exe' ('"' + $RutaHosts + '" /reset /Q') }
+            try { (Get-Item -LiteralPath $RutaHosts -Force).Attributes = 'Normal' } catch {}
+            try {
+                [System.IO.File]::WriteAllLines($RutaHosts, [string[]]$lineas, (New-Object System.Text.ASCIIEncoding))
+                $ok = $true
+            } catch { $err = [string]$_.Exception.Message; Start-Sleep -Milliseconds 400 }
+        }
         try { (Get-Item -LiteralPath $RutaHosts -Force).Attributes = 'ReadOnly' } catch {}
-        if (Test-Path -LiteralPath $ArchCandados) {
+        if ($ok -and (Test-Path -LiteralPath $ArchCandados)) {
             $hay = $false; try { $hay = @([System.IO.File]::ReadAllText($ArchCandados) | ConvertFrom-Json | Where-Object { $_ -and $_.Id }).Count -gt 0 } catch {}
             if ($hay) {
                 $null = Correr 'icacls.exe' ('"' + $RutaHosts + '" /setowner *S-1-5-18 /Q')
@@ -406,6 +413,8 @@ $Ayudantes = {
             }
         }
         $null = Correr 'ipconfig.exe' '/flushdns'
+        try { $Sync.HostsOk = $ok; $Sync.HostsErr = $err } catch {}
+        return $ok
     }
     # Prefijos de subdominio que también se bloquean (ej. es.erome.com, m.sitio.com)
     $PrefijosSub = @('www', 'm', 'es', 'en', 'es-la', 'la', 'pt', 'pt-br', 'de', 'fr', 'it', 'ru', 'nl', 'tr', 'ar', 'www2', 'mobile', 'beta')
@@ -5476,7 +5485,7 @@ $btnBloquear.Add_Click({
     $script:CatsMarcadas = @{}
     foreach ($bc in $botonesCat) { Estilo-Boton $bc $false }
     Contar-Detectadas
-    $null = Iniciar-Tarea $tBloquear @($lista) { Cargar-Bloqueo }
+    $null = Iniciar-Tarea $tBloquear @($lista) { [void](Aviso-BloqueoFallo); Cargar-Bloqueo }
 })
 $btnDesbloquear.Add_Click({
     if ($script:VistaWeb -ne '') {
@@ -5488,7 +5497,7 @@ $btnDesbloquear.Add_Click({
             $esp = @($sin | Where-Object { ([string]$_).StartsWith('@lista:') })
             $sel = @($sin | Where-Object { -not ([string]$_).StartsWith('@lista:') })
             if ($esp.Count -gt 0) { $script:ListaOn = ([string]$esp[0]).Substring(7) }
-            if ($sel.Count -gt 0) { $null = Iniciar-Tarea $tBloquear @($sel) { Seguir-ListaGrande $true } }
+            if ($sel.Count -gt 0) { $null = Iniciar-Tarea $tBloquear @($sel) { [void](Aviso-BloqueoFallo); Seguir-ListaGrande $true } }
             else { Seguir-ListaGrande $true }
             return
         }
@@ -6443,6 +6452,13 @@ function Item-ListaGrande([string]$cat) {
     return @{ T = $t; E = 'Sin bloquear'; C = $cTexto2; M = $true; D = ('@lista:' + $cat) }
 }
 # Después de bloquear/desbloquear páginas sueltas, sigue con la lista completa si estaba marcada
+function Aviso-BloqueoFallo {
+    if ($Sync.HostsOk -eq $false) {
+        Mostrar-Aviso ('No se pudo guardar el bloqueo en Windows.' + "`n`n" + 'Casi siempre es porque Windows tiene activada la "protección contra ransomware" (o un antivirus) que protege el archivo del sistema y no deja escribirlo.' + "`n`n" + 'Para solucionarlo: abrí "Seguridad de Windows" → "Protección contra virus y amenazas" → "Administrar la protección contra ransomware" y desactivá "Acceso controlado a carpetas" (o permití ahí el Optimizador). Después probá de nuevo.')
+        return $true
+    }
+    return $false
+}
 function Seguir-ListaGrande([bool]$on) {
     $cat = $null
     if ($on) { $cat = $script:ListaOn; $script:ListaOn = $null } else { $cat = $script:ListaOff; $script:ListaOff = $null }

@@ -541,7 +541,8 @@ if ($doms.Count -gt 0 -or $extra.Count -gt 0) {
     $hay = @{}
     foreach ($l in $lineas) { if ($l -match '^\s*0\.0\.0\.0\s+(\S+)') { $hay[$matches[1].ToLower()] = 1 } }
     $falta = New-Object 'Collections.Generic.List[string]'
-    foreach ($d in $doms.Keys) { $xs = @($d); if ($d.Split('.').Count -eq 2) { $xs += ('www.' + $d) }; foreach ($x in $xs) { if (-not $hay.ContainsKey($x)) { $falta.Add('0.0.0.0 ' + $x + ' # OptimizadorPC') } } }
+    $prefs = @('www', 'm', 'es', 'en', 'es-la', 'la', 'pt', 'pt-br', 'de', 'fr', 'it', 'ru', 'nl', 'tr', 'ar', 'www2', 'mobile', 'beta')
+    foreach ($d in $doms.Keys) { $xs = @($d); if ($d.Split('.').Count -eq 2) { foreach ($pf in $prefs) { $xs += ($pf + '.' + $d) } }; foreach ($x in $xs) { if (-not $hay.ContainsKey($x)) { $falta.Add('0.0.0.0 ' + $x + ' # OptimizadorPC') } } }
     foreach ($x in $extra) { if ($x -and -not $hay.ContainsKey($x)) { $hay[$x] = 1; $falta.Add('0.0.0.0 ' + $x + ' # OptimizadorPC-protegida') } }
     if ($falta.Count -gt 0) {
         $todo = New-Object 'Collections.Generic.List[string]'
@@ -1300,6 +1301,13 @@ $tDns = {
             try { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @($Arg.S) -ErrorAction Stop; Log ('   ' + $a.Name + ': ' + (@($Arg.S) -join ', ')) } catch { Log ('   No se pudo en ' + $a.Name) }
         }
         Guardar-Originales $o
+        # Si es el DNS Familiar (filtra adultos), hay que apagar el DNS seguro del navegador para que no lo saltee
+        if ((@($Arg.S) -join ',') -like '94.140.14.15*') {
+            Activar-Ajuste 'doh'
+            Log '   Se apagó el DNS seguro de los navegadores para que no puedan saltear el filtro.'
+            Log '   Cerrá el navegador por completo (incluido el icono al lado del reloj) y volvé a abrirlo.'
+        }
+        $null = Correr 'ipconfig.exe' '/flushdns'
     } else {
         foreach ($a in $ads) {
             $clave = [string]$a.ifIndex

@@ -1,3 +1,3 @@
-Versión 1.3.9
+Versión 1.4.0
 
-Arreglo clave: al bloquear un sitio, ahora también se bloquean sus subdominios (es.erome.com, m.sitio.com, etc.). Por eso antes seguías entrando a Erome por "es.erome.com". Volvé a bloquear Adultos, cerrá Brave por completo y probá.
+Dos mejoras en el bloqueo: al poner el DNS "Familiar" ahora también se apaga el DNS seguro del navegador (si no, Brave lo saltea) y se limpia la caché de DNS. Y los bloqueos con candado ahora también tapan los subdominios (es., m., etc.).

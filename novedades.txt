@@ -1,3 +1,3 @@
-Versión 1.3.8
+Versión 1.3.9
 
-Arreglo del bloqueo de webs: la "lista completa" (adultos/apuestas) ahora se baja también de un espejo alternativo si GitHub falla, así no te salta el error. Y si igual no baja, el mensaje ahora aclara que los sitios principales quedaron bloqueados lo mismo.
+Arreglo clave: al bloquear un sitio, ahora también se bloquean sus subdominios (es.erome.com, m.sitio.com, etc.). Por eso antes seguías entrando a Erome por "es.erome.com". Volvé a bloquear Adultos, cerrá Brave por completo y probá.

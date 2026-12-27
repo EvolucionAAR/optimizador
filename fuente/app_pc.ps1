@@ -407,10 +407,13 @@ $Ayudantes = {
         }
         $null = Correr 'ipconfig.exe' '/flushdns'
     }
+    # Prefijos de subdominio que también se bloquean (ej. es.erome.com, m.sitio.com)
+    $PrefijosSub = @('www', 'm', 'es', 'en', 'es-la', 'la', 'pt', 'pt-br', 'de', 'fr', 'it', 'ru', 'nl', 'tr', 'ar', 'www2', 'mobile', 'beta')
+    $ReSub = '^(' + ($PrefijosSub -join '|') + ')\.'
     function Dominios-Bloqueados([string]$marca) {
         $r = New-Object System.Collections.ArrayList
         $pat = '^0\.0\.0\.0\s+(\S+)\s+#\s*' + [regex]::Escape($marca) + '\s*$'
-        foreach ($l in (Leer-Hosts)) { if ($l -match $pat -and $matches[1] -notmatch '^www\.') { [void]$r.Add($matches[1]) } }
+        foreach ($l in (Leer-Hosts)) { if ($l -match $pat -and $matches[1] -notmatch $ReSub) { [void]$r.Add($matches[1]) } }
         return , @($r)
     }
     function Bloquear-Dominios($dominios, [string]$marca) {
@@ -421,13 +424,13 @@ $Ayudantes = {
             $d = ([string]$d).Trim().ToLower() -replace '^https?://', '' -replace '/.*$', '' -replace '^www\.', ''
             if ($d -notmatch '^[a-z0-9][a-z0-9\.\-]*\.[a-z]{2,}$' -or $ya -contains $d) { continue }
             $l.Add('0.0.0.0 ' + $d + ' # ' + $marca)
-            $l.Add('0.0.0.0 www.' + $d + ' # ' + $marca)
+            foreach ($p in $PrefijosSub) { $l.Add('0.0.0.0 ' + $p + '.' + $d + ' # ' + $marca) }
         }
         Escribir-Hosts $l
     }
     function Desbloquear-Dominios($dominios, [string]$marca) {
         $quitar = @{}
-        foreach ($d in $dominios) { $quitar[([string]$d).ToLower()] = 1; $quitar['www.' + ([string]$d).ToLower()] = 1 }
+        foreach ($d in $dominios) { $dl = ([string]$d).ToLower(); $quitar[$dl] = 1; foreach ($p in $PrefijosSub) { $quitar[$p + '.' + $dl] = 1 } }
         $l = @()
         foreach ($x in (Leer-Hosts)) {
             if ($x -match ('^0\.0\.0\.0\s+(\S+)\s+#\s*' + [regex]::Escape($marca) + '\s*$') -and ($null -eq $dominios -or $quitar.ContainsKey($matches[1]))) { continue }
@@ -1322,8 +1325,11 @@ $tBloquear = {
     $despues = Dominios-Bloqueados 'OptimizadorPC'
     $nuevas = @($despues | Where-Object { $antes -notcontains $_ })
     foreach ($d in $nuevas) { Log ('   Bloqueada: ' + $d) }
-    $ya = @($Arg).Count - $nuevas.Count
-    if ($ya -gt 0) { Log ('   ' + $ya + ' ya estaban bloqueadas o no eran páginas válidas.') }
+    $pedidas = @(@($Arg) | ForEach-Object { ([string]$_).Trim().ToLower() -replace '^https?://', '' -replace '/.*$', '' -replace '^www\.', '' } | Where-Object { $_ -match '^[a-z0-9][a-z0-9\.\-]*\.[a-z]{2,}$' })
+    $faltan = @($pedidas | Where-Object { $despues -notcontains $_ -and $antes -notcontains $_ })
+    if ($faltan.Count -gt 0) { Log ('   OJO: no se pudieron escribir ' + $faltan.Count + ' bloqueos. El archivo de bloqueos puede estar protegido (antivirus o permisos de Windows). Avisame y lo reviso.') }
+    $ya = @($pedidas | Where-Object { $antes -contains $_ }).Count
+    if ($ya -gt 0) { Log ('   ' + $ya + ' ya estaban bloqueadas.') }
     # Apagar el "DNS seguro" de los navegadores para que no puedan saltear el bloqueo
     Activar-Ajuste 'doh'
     Log '   Se apagó el DNS seguro de los navegadores para que no puedan saltear el bloqueo.'

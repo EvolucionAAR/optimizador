@@ -1336,6 +1336,7 @@ $tDns = {
 
 $tBloquear = {
     Log ''
+    try { $Sync.BloqueoFaltan = 0 } catch {}
     Paso 'Bloqueando páginas' 40
     $antes = Dominios-Bloqueados 'OptimizadorPC'
     Bloquear-Dominios @($Arg) 'OptimizadorPC'
@@ -1344,6 +1345,7 @@ $tBloquear = {
     foreach ($d in $nuevas) { Log ('   Bloqueada: ' + $d) }
     $pedidas = @(@($Arg) | ForEach-Object { ([string]$_).Trim().ToLower() -replace '^https?://', '' -replace '/.*$', '' -replace '^www\.', '' } | Where-Object { $_ -match '^[a-z0-9][a-z0-9\.\-]*\.[a-z]{2,}$' })
     $faltan = @($pedidas | Where-Object { $despues -notcontains $_ -and $antes -notcontains $_ })
+    try { $Sync.BloqueoFaltan = $faltan.Count } catch {}
     if ($faltan.Count -gt 0) { Log ('   OJO: no se pudieron escribir ' + $faltan.Count + ' bloqueos. El archivo de bloqueos puede estar protegido (antivirus o permisos de Windows). Avisame y lo reviso.') }
     $ya = @($pedidas | Where-Object { $antes -contains $_ }).Count
     if ($ya -gt 0) { Log ('   ' + $ya + ' ya estaban bloqueadas.') }
@@ -6453,8 +6455,10 @@ function Item-ListaGrande([string]$cat) {
 }
 # Después de bloquear/desbloquear páginas sueltas, sigue con la lista completa si estaba marcada
 function Aviso-BloqueoFallo {
-    if ($Sync.HostsOk -eq $false) {
-        Mostrar-Aviso ('No se pudo guardar el bloqueo en Windows.' + "`n`n" + 'Casi siempre es porque Windows tiene activada la "protección contra ransomware" (o un antivirus) que protege el archivo del sistema y no deja escribirlo.' + "`n`n" + 'Para solucionarlo: abrí "Seguridad de Windows" → "Protección contra virus y amenazas" → "Administrar la protección contra ransomware" y desactivá "Acceso controlado a carpetas" (o permití ahí el Optimizador). Después probá de nuevo.')
+    if (([int]$Sync.BloqueoFaltan -gt 0) -or ($Sync.HostsOk -eq $false)) {
+        $det = [string]$Sync.HostsErr
+        if (-not $det) { $det = '(sin mensaje de error; el bloqueo se escribió pero no quedó guardado)' }
+        Mostrar-Aviso ('No se pudo guardar el bloqueo: no quedó escrito en el archivo del sistema donde se guardan las páginas bloqueadas.' + "`n`n" + 'Mensaje de Windows:' + "`n" + $det + "`n`n" + 'Suele ser un antivirus (que no sea el de Windows) protegiendo ese archivo. Sacale una foto a este cartel y pasámela así lo resuelvo.')
         return $true
     }
     return $false

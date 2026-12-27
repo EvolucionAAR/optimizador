@@ -975,6 +975,44 @@ $tInstalar = {
     Paso 'Listo! Instalación terminada' 100
 }
 
+# ---------- Bloqueo (Telegram + filtro de adultos) ----------
+$tBloqEstado = {
+    $modo = (Ejecutar 'shell settings get global private_dns_mode') -join ''
+    $esp = (Ejecutar 'shell settings get global private_dns_specifier') -join ''
+    $filtro = (($modo -match 'hostname') -and ($esp -match 'adguard'))
+    $tg = (Ejecutar 'shell pm list packages org.telegram') -join ' '
+    $hayTg = ($tg -match 'package:')
+    $Sync.Datos = @{ Filtro = $filtro; Telegram = $hayTg }
+}
+$tBloqAdultos = {
+    Log ''
+    if ($Arg.On) {
+        Paso 'Activando el filtro de contenido adulto' 40
+        $null = Ejecutar 'shell settings put global private_dns_mode hostname'
+        $null = Ejecutar 'shell settings put global private_dns_specifier family.adguard-dns.com'
+        Log '   Filtro activado: bloquea sitios para adultos (Erome y similares) en WiFi y datos.'
+        Paso 'Listo! Filtro activado' 100
+    } else {
+        Paso 'Desactivando el filtro' 40
+        $null = Ejecutar 'shell settings put global private_dns_mode opportunistic'
+        Log '   Filtro desactivado.'
+        Paso 'Listo! Filtro desactivado' 100
+    }
+}
+$tSacarTelegram = {
+    Log ''
+    Paso 'Sacando Telegram del celular' 20
+    $pkgs = @('org.telegram.messenger', 'org.telegram.messenger.web', 'org.telegram.plus', 'org.thunderdog.challegram', 'nekox.messenger', 'org.telegram.messenger.beta', 'tw.nekomimi.nekogram', 'org.telegram.biftogram')
+    $saco = 0; $i = 0
+    foreach ($p in $pkgs) {
+        $i++; $Sync.Progreso = 20 + 70 * $i / $pkgs.Count
+        $r = (Ejecutar ('uninstall ' + $p)) -join ' '
+        if ($r -match 'Success') { $saco++; Log ('   Sacada: ' + $p) }
+    }
+    if ($saco -eq 0) { Log '   No encontré Telegram instalado (quizá ya no estaba).' }
+    Paso ('Listo! Telegram fuera del celular (' + $saco + ')') 100
+}
+
 # ---------- Pasar archivos de la PC al celular ----------
 # $Arg = @{ Rutas = lista de archivos o carpetas; Dest = carpeta del celular }
 $tPasar = {
@@ -2595,7 +2633,7 @@ $logo.Add_Click({ if ($script:VolverInicio) { & $script:VolverInicio } })
 $menu = @(
     @('#GENERAL', 0), @('Resumen', 0xE9D9), @('Velocidad', 0xE945), @('Batería', 0xEBA7),
     @('#MANTENIMIENTO', 0), @('Apps', 0xE71D), @('Espacio', 0xEDA2), @('Fotos y videos', 0xEB9F), @('Herramientas', 0xE90F),
-    @('#TU DÍA', 0), @('Productividad', 0xE823),
+    @('#TU DÍA', 0), @('Productividad', 0xE823), @('Bloqueo', 0xE72E),
     @('#PERSONALIZACIÓN', 0), @('Apariencia', 0xE790)
 )
 function Elegir-Menu([string]$n) {
@@ -4013,6 +4051,52 @@ function Mandar-AlCelular($archivos) {
     }
 }
 
+# ==========================================================
+#   SECCIÓN: Bloqueo (Telegram + filtro de adultos)
+# ==========================================================
+$sBloqueo = Nueva-Seccion 'Bloqueo' 'Bloqueo' 'Sacá Telegram del celular y bloqueá el contenido para adultos (como Erome).'
+
+$lblFiltroT = New-Texto 'Filtro de contenido adulto' 0 76 400 24 $fNegrita $cTexto
+$sBloqueo.Controls.Add((Reg $lblFiltroT 'full'))
+$lblFiltroD = New-Texto 'Bloquea sitios para adultos (Erome y similares) en todo el celular, por WiFi y datos.' 0 102 400 22 $fChica $cTexto2
+$sBloqueo.Controls.Add((Reg $lblFiltroD 'full'))
+$lblFiltroEst = New-Texto 'Revisando...' 0 128 400 22 $fChica $cTexto2
+$sBloqueo.Controls.Add((Reg $lblFiltroEst 'full'))
+$btnFiltroOn = New-Boton 'Activar filtro' 200 42 $true
+$btnFiltroOn.Location = New-Object System.Drawing.Point(0, 158)
+$sBloqueo.Controls.Add((Reg $btnFiltroOn 'h0'))
+$btnFiltroOff = New-Boton 'Desactivar filtro' 200 42
+$btnFiltroOff.Location = New-Object System.Drawing.Point(0, 158)
+$sBloqueo.Controls.Add((Reg $btnFiltroOff 'h1'))
+
+$lblTgT = New-Texto 'Telegram' 0 224 400 24 $fNegrita $cTexto
+$sBloqueo.Controls.Add((Reg $lblTgT 'full'))
+$lblTgD = New-Texto 'Saca Telegram del celular para que no lo puedas usar.' 0 250 400 22 $fChica $cTexto2
+$sBloqueo.Controls.Add((Reg $lblTgD 'full'))
+$lblTgEst = New-Texto 'Revisando...' 0 276 400 22 $fChica $cTexto2
+$sBloqueo.Controls.Add((Reg $lblTgEst 'full'))
+$btnSacarTg = New-Boton 'Sacar Telegram del celular' 300 42 $true
+$btnSacarTg.Location = New-Object System.Drawing.Point(0, 306)
+$sBloqueo.Controls.Add((Reg $btnSacarTg 'full'))
+
+$lblBloqNota = New-Texto 'Aviso: en el celular esto se puede revertir (podés reinstalar Telegram o cambiar el filtro). No se puede dejar con candado como en la PC.' 0 362 400 44 $fChica $cAmarillo
+$sBloqueo.Controls.Add((Reg $lblBloqNota 'full'))
+
+function Pintar-Bloqueo {
+    $d = $Sync.Datos; if (-not $d) { return }
+    if ($d.Filtro) { $lblFiltroEst.Text = 'Estado: activado'; $lblFiltroEst.ForeColor = $cVerde } else { $lblFiltroEst.Text = 'Estado: desactivado'; $lblFiltroEst.ForeColor = $cTexto2 }
+    if ($d.Telegram) { $lblTgEst.Text = 'Estado: está instalado en el celular'; $lblTgEst.ForeColor = $cAmarillo } else { $lblTgEst.Text = 'Estado: no está instalado'; $lblTgEst.ForeColor = $cVerde }
+}
+function Cargar-Bloqueo {
+    $lblFiltroEst.Text = 'Revisando...'; $lblFiltroEst.ForeColor = $cTexto2
+    $lblTgEst.Text = 'Revisando...'; $lblTgEst.ForeColor = $cTexto2
+    $null = Iniciar-Tarea $tBloqEstado $null { Pintar-Bloqueo }
+}
+$btnFiltroOn.Add_Click({ $null = Iniciar-Tarea $tBloqAdultos @{ On = $true } { Cargar-Bloqueo } })
+$btnFiltroOff.Add_Click({ $null = Iniciar-Tarea $tBloqAdultos @{ On = $false } { Cargar-Bloqueo } })
+$btnSacarTg.Add_Click({
+        Mostrar-Confirmacion ('¿Sacar Telegram del celular?' + "`n`n" + 'Se desinstala del teléfono. Si algún día cambiás de idea, lo podés reinstalar desde la tienda.') 'Sí, sacar' { $null = Iniciar-Tarea $tSacarTelegram $null { Cargar-Bloqueo } }
+    })
 
 # ==========================================================
 #   Lógica de la ventana
@@ -4032,6 +4116,7 @@ function Mostrar-Seccion([string]$nombre) {
     Aplicar-Layout
     switch ($nombre) {
         'Fotos y videos' { Modo-Fotos $segFotos.Valor; if (-not $script:FotosCargadas) { Cargar-Fotos } }
+        'Bloqueo' { Cargar-Bloqueo }
         'Apps' { Auto-CargarApps $pestApps.Actual }
         'Velocidad' { Auto-CargarApps $pestVel.Actual }
         'Batería' { Auto-CargarApps $pestBat.Actual }

@@ -279,6 +279,15 @@ $tRefresco = {
     $d.MOD = ((Ejecutar 'shell getprop ro.product.model') -join '').Trim()
     $d.AND = ((Ejecutar 'shell getprop ro.build.version.release') -join '').Trim()
     $Sync.EstadoVivo = $d
+    # Si NextDNS tiene que estar puesto y lo cambiaron, se vuelve a poner (mientras el celu esté conectado)
+    if ($Sync.NextDnsOn -and [string]$Sync.NextHost) {
+        $modo = (Ejecutar 'shell settings get global private_dns_mode') -join ''
+        $esp = (Ejecutar 'shell settings get global private_dns_specifier') -join ''
+        if (($modo -notmatch 'hostname') -or ($esp.Trim() -ne ([string]$Sync.NextHost).Trim())) {
+            $null = Ejecutar 'shell settings put global private_dns_mode hostname'
+            $null = Ejecutar ('shell settings put global private_dns_specifier ' + ([string]$Sync.NextHost).Trim())
+        }
+    }
 }
 
 $tCompleta = {
@@ -979,7 +988,7 @@ $tInstalar = {
 $tBloqEstado = {
     $modo = (Ejecutar 'shell settings get global private_dns_mode') -join ''
     $esp = (Ejecutar 'shell settings get global private_dns_specifier') -join ''
-    $filtro = (($modo -match 'hostname') -and ($esp -match 'cleanbrowsing'))
+    $filtro = (($modo -match 'hostname') -and ($esp -match 'nextdns'))
     $tg = (Ejecutar 'shell pm list packages org.telegram') -join ' '
     $hayTg = ($tg -match 'package:')
     $Sync.Datos = @{ Filtro = $filtro; Telegram = $hayTg }
@@ -987,16 +996,20 @@ $tBloqEstado = {
 $tBloqAdultos = {
     Log ''
     if ($Arg.On) {
-        Paso 'Activando el filtro de contenido adulto' 40
+        $h = ([string]$Arg.Host).Trim()
+        if (-not $h) { $h = '52a4d6.dns.nextdns.io' }
+        Paso 'Poniendo NextDNS en el celular' 40
         $null = Ejecutar 'shell settings put global private_dns_mode hostname'
-        $null = Ejecutar 'shell settings put global private_dns_specifier adult-filter-dns.cleanbrowsing.org'
-        Log '   Filtro activado: bloquea sitios para adultos (Erome y similares) en WiFi y datos.'
-        Paso 'Listo! Filtro activado' 100
+        $null = Ejecutar ('shell settings put global private_dns_specifier ' + $h)
+        Log ('   NextDNS activado en el celular (' + $h + ').')
+        Log '   Bloquea lo que configuraste (porno, Telegram, apuestas) en WiFi y datos.'
+        Log '   Mientras el celu esté conectado a la PC, si lo sacás se vuelve a poner solo.'
+        Paso 'Listo! NextDNS puesto en el celular' 100
     } else {
-        Paso 'Desactivando el filtro' 40
+        Paso 'Sacando NextDNS del celular' 40
         $null = Ejecutar 'shell settings put global private_dns_mode opportunistic'
-        Log '   Filtro desactivado.'
-        Paso 'Listo! Filtro desactivado' 100
+        Log '   NextDNS desactivado en el celular.'
+        Paso 'Listo! NextDNS sacado' 100
     }
 }
 $tSacarTelegram = {
@@ -4054,37 +4067,37 @@ function Mandar-AlCelular($archivos) {
 # ==========================================================
 #   SECCIÓN: Bloqueo (Telegram + filtro de adultos)
 # ==========================================================
-$sBloqueo = Nueva-Seccion 'Bloqueo' 'Bloqueo' 'Sacá Telegram del celular y bloqueá el contenido para adultos (como Erome).'
+$sBloqueo = Nueva-Seccion 'Bloqueo' 'Bloqueo' 'Pon tu NextDNS en el celular (bloquea porno y Telegram) y sacá Telegram del teléfono.'
 
-$lblFiltroT = New-Texto 'Filtro de contenido adulto' 0 76 400 24 $fNegrita $cTexto
+$lblFiltroT = New-Texto 'Filtro NextDNS (porno + Telegram)' 0 76 400 24 $fNegrita $cTexto
 $sBloqueo.Controls.Add((Reg $lblFiltroT 'full'))
-$lblFiltroD = New-Texto 'Bloquea sitios para adultos (Erome y similares) en todo el celular, por WiFi y datos.' 0 102 400 22 $fChica $cTexto2
+$lblFiltroD = New-Texto 'Pone tu NextDNS en el celular. Bloquea lo que configuraste (porno, Telegram, apuestas) por WiFi y datos. Mientras el celu esté conectado a la PC, si lo sacás se vuelve a poner solo.' 0 102 400 50 $fChica $cTexto2
 $sBloqueo.Controls.Add((Reg $lblFiltroD 'full'))
-$lblFiltroEst = New-Texto 'Revisando...' 0 128 400 22 $fChica $cTexto2
+$lblFiltroEst = New-Texto 'Revisando...' 0 156 400 22 $fChica $cTexto2
 $sBloqueo.Controls.Add((Reg $lblFiltroEst 'full'))
-$btnFiltroOn = New-Boton 'Activar filtro' 200 42 $true
-$btnFiltroOn.Location = New-Object System.Drawing.Point(0, 158)
+$btnFiltroOn = New-Boton 'Activar en el celu' 200 42 $true
+$btnFiltroOn.Location = New-Object System.Drawing.Point(0, 186)
 $sBloqueo.Controls.Add((Reg $btnFiltroOn 'h0'))
-$btnFiltroOff = New-Boton 'Desactivar filtro' 200 42
-$btnFiltroOff.Location = New-Object System.Drawing.Point(0, 158)
+$btnFiltroOff = New-Boton 'Desactivar' 200 42
+$btnFiltroOff.Location = New-Object System.Drawing.Point(0, 186)
 $sBloqueo.Controls.Add((Reg $btnFiltroOff 'h1'))
 
-$lblTgT = New-Texto 'Telegram' 0 224 400 24 $fNegrita $cTexto
+$lblTgT = New-Texto 'Telegram' 0 252 400 24 $fNegrita $cTexto
 $sBloqueo.Controls.Add((Reg $lblTgT 'full'))
-$lblTgD = New-Texto 'Saca Telegram del celular para que no lo puedas usar.' 0 250 400 22 $fChica $cTexto2
+$lblTgD = New-Texto 'Saca Telegram del celular para que no lo puedas usar.' 0 278 400 22 $fChica $cTexto2
 $sBloqueo.Controls.Add((Reg $lblTgD 'full'))
-$lblTgEst = New-Texto 'Revisando...' 0 276 400 22 $fChica $cTexto2
+$lblTgEst = New-Texto 'Revisando...' 0 304 400 22 $fChica $cTexto2
 $sBloqueo.Controls.Add((Reg $lblTgEst 'full'))
 $btnSacarTg = New-Boton 'Sacar Telegram del celular' 300 42 $true
-$btnSacarTg.Location = New-Object System.Drawing.Point(0, 306)
+$btnSacarTg.Location = New-Object System.Drawing.Point(0, 334)
 $sBloqueo.Controls.Add((Reg $btnSacarTg 'full'))
 
-$lblBloqNota = New-Texto 'Aviso: en el celular esto se puede revertir (podés reinstalar Telegram o cambiar el filtro). No se puede dejar con candado como en la PC.' 0 362 400 44 $fChica $cAmarillo
+$lblBloqNota = New-Texto 'Aviso: esto vale mientras el celu está enchufado a la PC. Si lo sacás con el celu desenchufado, la PC no lo puede reponer hasta que lo vuelvas a conectar. Para un candado de verdad en el celu hace falta algo en el propio teléfono (ej. control parental con otra persona).' 0 390 400 66 $fChica $cAmarillo
 $sBloqueo.Controls.Add((Reg $lblBloqNota 'full'))
 
 function Pintar-Bloqueo {
     $d = $Sync.Datos; if (-not $d) { return }
-    if ($d.Filtro) { $lblFiltroEst.Text = 'Estado: activado'; $lblFiltroEst.ForeColor = $cVerde } else { $lblFiltroEst.Text = 'Estado: desactivado'; $lblFiltroEst.ForeColor = $cTexto2 }
+    if ($d.Filtro) { $lblFiltroEst.Text = 'Estado: activado (NextDNS puesto en el celu)'; $lblFiltroEst.ForeColor = $cVerde } else { $lblFiltroEst.Text = 'Estado: desactivado'; $lblFiltroEst.ForeColor = $cTexto2 }
     if ($d.Telegram) { $lblTgEst.Text = 'Estado: está instalado en el celular'; $lblTgEst.ForeColor = $cAmarillo } else { $lblTgEst.Text = 'Estado: no está instalado'; $lblTgEst.ForeColor = $cVerde }
 }
 function Cargar-Bloqueo {
@@ -4092,8 +4105,14 @@ function Cargar-Bloqueo {
     $lblTgEst.Text = 'Revisando...'; $lblTgEst.ForeColor = $cTexto2
     $null = Iniciar-Tarea $tBloqEstado $null { Pintar-Bloqueo }
 }
-$btnFiltroOn.Add_Click({ $null = Iniciar-Tarea $tBloqAdultos @{ On = $true } { Cargar-Bloqueo } })
-$btnFiltroOff.Add_Click({ $null = Iniciar-Tarea $tBloqAdultos @{ On = $false } { Cargar-Bloqueo } })
+$btnFiltroOn.Add_Click({
+        $script:Datos.NextDnsOn = $true; Guardar-Datos
+        $null = Iniciar-Tarea $tBloqAdultos @{ On = $true; Host = [string]$script:Datos.NextDnsHost } { Cargar-Bloqueo }
+    })
+$btnFiltroOff.Add_Click({
+        $script:Datos.NextDnsOn = $false; Guardar-Datos
+        $null = Iniciar-Tarea $tBloqAdultos @{ On = $false } { Cargar-Bloqueo }
+    })
 $btnSacarTg.Add_Click({
         Mostrar-Confirmacion ('¿Sacar Telegram del celular?' + "`n`n" + 'Se desinstala del teléfono. Si algún día cambiás de idea, lo podés reinstalar desde la tienda.') 'Sí, sacar' { $null = Iniciar-Tarea $tSacarTelegram $null { Cargar-Bloqueo } }
     })
@@ -4289,6 +4308,7 @@ $script:Refresco = $null
 function Iniciar-Refresco {
     if ($script:Refresco) { return }
     if (-not $script:Modelo) { return }
+    try { $Sync.NextDnsOn = [bool]$script:Datos.NextDnsOn; $Sync.NextHost = [string]$script:Datos.NextDnsHost } catch {}
     $rs = [runspacefactory]::CreateRunspace()
     $rs.Open()
     $rs.SessionStateProxy.SetVariable('Sync', $Sync)
@@ -4681,7 +4701,7 @@ $btnInforme.Add_Click({ $null = Iniciar-Tarea $tInforme (Carpeta-De 'Informes') 
 #   Historial y optimización semanal (se guarda en la PC)
 # ==========================================================
 $RutaDatos = [System.IO.Path]::Combine([Environment]::GetFolderPath('ApplicationData'), 'OptimizadorCelular', 'datos.json')
-$script:Datos = @{ Auto = $true; Ultima = @{}; Historial = (New-Object System.Collections.ArrayList); NextId = ''; Tema = 'Violeta' }
+$script:Datos = @{ Auto = $true; Ultima = @{}; Historial = (New-Object System.Collections.ArrayList); NextId = ''; Tema = 'Violeta'; NextDnsHost = '52a4d6.dns.nextdns.io'; NextDnsOn = $false }
 
 function Cargar-Datos {
     if (-not (Test-Path -LiteralPath $RutaDatos)) { return }
@@ -4689,6 +4709,8 @@ function Cargar-Datos {
         $j = [System.IO.File]::ReadAllText($RutaDatos, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
         if ($null -ne $j.Auto) { $script:Datos.Auto = [bool]$j.Auto }
         if ($j.NextId) { $script:Datos.NextId = [string]$j.NextId }
+        if ($j.NextDnsHost) { $script:Datos.NextDnsHost = [string]$j.NextDnsHost }
+        if ($null -ne $j.NextDnsOn) { $script:Datos.NextDnsOn = [bool]$j.NextDnsOn }
         if ($j.Tema) { $script:Datos.Tema = [string]$j.Tema }
         if ($j.Ultima) { foreach ($p in $j.Ultima.PSObject.Properties) { $script:Datos.Ultima[$p.Name] = [string]$p.Value } }
         foreach ($h in @($j.Historial)) {
@@ -4706,7 +4728,7 @@ function Guardar-Datos {
     try {
         $dir = [System.IO.Path]::GetDirectoryName($RutaDatos)
         $null = New-Item -ItemType Directory -Path $dir -Force
-        $obj = [ordered]@{ Auto = $script:Datos.Auto; NextId = $script:Datos.NextId; Tema = $script:Datos.Tema; Ultima = $script:Datos.Ultima; Historial = @($script:Datos.Historial) }
+        $obj = [ordered]@{ Auto = $script:Datos.Auto; NextId = $script:Datos.NextId; Tema = $script:Datos.Tema; NextDnsHost = $script:Datos.NextDnsHost; NextDnsOn = $script:Datos.NextDnsOn; Ultima = $script:Datos.Ultima; Historial = @($script:Datos.Historial) }
         $json = ConvertTo-Json -InputObject $obj -Depth 5
         $tmp = $RutaDatos + '.tmp'
         [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))

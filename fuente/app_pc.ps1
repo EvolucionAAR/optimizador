@@ -492,8 +492,9 @@ if (Test-Path -LiteralPath $ped) {
                 $n = New-Object PSObject -Property ([ordered]@{ Id = [guid]::NewGuid().ToString('N'); Nombre = [string]$p.Nombre; Categoria = [string]$p.Categoria; Dominios = $doms; Hasta = $null; Sal = $null; Hash = $null; Creado = $ahora.ToString('o') })
                 if ([int]$p.Dias -gt 0) { $n.Hasta = $ahora.AddDays([int]$p.Dias).ToString('o') }
                 if ([string]$p.Lista -match '^[a-z]+$' -and (Copiar-Lista ([string]$p.Lista))) { $n | Add-Member -NotePropertyName Lista -NotePropertyValue ([string]$p.Lista) -Force }
+                if ([string]$p.Dns -match '^[0-9\.,: ]+$') { $n | Add-Member -NotePropertyName Dns -NotePropertyValue ([string]$p.Dns) -Force }
                 if ([string]$p.Clave) { $n.Sal = [guid]::NewGuid().ToString('N'); $n.Hash = Hash $n.Sal ([string]$p.Clave) }
-                if ($doms.Count -eq 0) { $r.Msg = 'vacio' }
+                if ($doms.Count -eq 0 -and -not [string]$p.Dns) { $r.Msg = 'vacio' }
                 elseif (-not $n.Hasta -and -not $n.Hash) { $r.Msg = 'falta' }
                 else { $cand += $n; $cambio = $true; $r.Ok = $true; $r.Id = $n.Id }
             } elseif ($p.Tipo -eq 'quitar') {
@@ -535,6 +536,23 @@ if ($cambio) {
     $txt = '[]'
     if ($cand.Count -gt 0) { $txt = ConvertTo-Json -InputObject @($cand) -Depth 5 }
     [IO.File]::WriteAllText($arch, $txt, $utf)
+}
+# Reponer el DNS si algun candado lo tiene trabado (cada minuto, aunque lo cambien a mano)
+$dnsObj = $null
+foreach ($c in $cand) { if ([string]$c.Dns) { $dnsObj = [string]$c.Dns } }
+if ($dnsObj) {
+    $srv = @($dnsObj -split '[,; ]+' | Where-Object { $_ })
+    if ($srv.Count -gt 0) {
+        foreach ($ad in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })) {
+            try {
+                $cur = @((Get-DnsClientServerAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses)
+                if (($cur -join ',') -ne ($srv -join ',')) {
+                    Set-DnsClientServerAddress -InterfaceIndex $ad.ifIndex -ServerAddresses $srv -ErrorAction SilentlyContinue
+                    & ipconfig.exe /flushdns | Out-Null
+                }
+            } catch {}
+        }
+    }
 }
 # Volver a bloquear todo lo que tenga candado
 $doms = @{}
@@ -1440,11 +1458,14 @@ $tCandadoCrear = {
     $doms = @($Arg.Dominios)
     $lista = ''
     if ($Arg.Categoria -and $UrlListas.ContainsKey([string]$Arg.Categoria) -and (Contar-Lista ('OptimizadorPC-' + $Arg.Categoria)) -gt 0) { $lista = [string]$Arg.Categoria }
-    $r = Enviar-Pedido @{ Tipo = 'crear'; Nombre = $Arg.Nombre; Categoria = $Arg.Categoria; Dominios = $doms; Dias = $Arg.Dias; Clave = $Arg.Clave; Lista = $lista }
+    # Si ahora está puesto el DNS Familiar, el candado también lo traba (el guardián lo repone solo)
+    $dns = ''
+    if (([string]$Sync.EstadoVivo.DNS) -like '208.67.222.123*') { $dns = '208.67.222.123,208.67.220.123' }
+    $r = Enviar-Pedido @{ Tipo = 'crear'; Nombre = $Arg.Nombre; Categoria = $Arg.Categoria; Dominios = $doms; Dias = $Arg.Dias; Clave = $Arg.Clave; Lista = $lista; Dns = $dns }
     if ($lista) { $null = Marcar-ListaSincronizada $lista }
     $Sync.Datos = $r
     if ($r -and $r.Ok) {
-        Log ('   Candado puesto: ' + $Arg.Nombre + ' (' + $doms.Count + ' páginas' + $(if ($lista) { ' + la lista completa' } else { '' }) + ').')
+        Log ('   Candado puesto: ' + $Arg.Nombre + ' (' + $doms.Count + ' páginas' + $(if ($lista) { ' + la lista completa' } else { '' }) + $(if ($dns) { ' + el DNS familiar' } else { '' }) + ').')
         Log '   Si alguien las desbloquea a mano, se vuelven a bloquear solas en menos de un minuto, aunque el programa esté cerrado.'
         Paso 'Listo! Candado puesto' 100
     } else {

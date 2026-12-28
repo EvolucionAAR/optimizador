@@ -1,3 +1,3 @@
-Versión 1.5.0
+Versión 1.5.1
 
-Ahora el candado también puede trabar el DNS Familiar: si ponés el DNS "Familiar (bloquea adultos)" y después creás un candado, el guardián repone ese DNS solo cada minuto aunque lo cambies a mano. Así el filtro de adultos queda imposible de sacar sin tu contraseña.
+Nuevo: bloqueo de Telegram que SÍ funciona (no usa el archivo hosts). En Internet > Bloquear webs > Mensajería, tocá "Bloquear Telegram por completo": corta la conexión a los servidores de Telegram con el firewall de Windows (app y web, en cualquier navegador). Y si le ponés candado, queda trabado: el guardián repone la regla aunque la borres.

@@ -493,8 +493,9 @@ if (Test-Path -LiteralPath $ped) {
                 if ([int]$p.Dias -gt 0) { $n.Hasta = $ahora.AddDays([int]$p.Dias).ToString('o') }
                 if ([string]$p.Lista -match '^[a-z]+$' -and (Copiar-Lista ([string]$p.Lista))) { $n | Add-Member -NotePropertyName Lista -NotePropertyValue ([string]$p.Lista) -Force }
                 if ([string]$p.Dns -match '^[0-9\.,: ]+$') { $n | Add-Member -NotePropertyName Dns -NotePropertyValue ([string]$p.Dns) -Force }
+                if ([string]$p.Tg -eq '1') { $n | Add-Member -NotePropertyName Tg -NotePropertyValue '1' -Force }
                 if ([string]$p.Clave) { $n.Sal = [guid]::NewGuid().ToString('N'); $n.Hash = Hash $n.Sal ([string]$p.Clave) }
-                if ($doms.Count -eq 0 -and -not [string]$p.Dns) { $r.Msg = 'vacio' }
+                if ($doms.Count -eq 0 -and -not [string]$p.Dns -and [string]$p.Tg -ne '1') { $r.Msg = 'vacio' }
                 elseif (-not $n.Hasta -and -not $n.Hash) { $r.Msg = 'falta' }
                 else { $cand += $n; $cambio = $true; $r.Ok = $true; $r.Id = $n.Id }
             } elseif ($p.Tipo -eq 'quitar') {
@@ -536,6 +537,20 @@ if ($cambio) {
     $txt = '[]'
     if ($cand.Count -gt 0) { $txt = ConvertTo-Json -InputObject @($cand) -Depth 5 }
     [IO.File]::WriteAllText($arch, $txt, $utf)
+}
+# Reponer el bloqueo de Telegram (firewall) si algun candado lo tiene trabado
+$tgLock = $false
+foreach ($c in $cand) { if ([string]$c.Tg -eq '1') { $tgLock = $true } }
+if ($tgLock) {
+    $hayTg = $false
+    try { $hayTg = @(Get-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -ErrorAction SilentlyContinue).Count -gt 0 } catch {}
+    if (-not $hayTg) {
+        $ipsTg = @('91.108.4.0/22', '91.108.8.0/22', '91.108.12.0/22', '91.108.16.0/22', '91.108.20.0/22', '91.108.56.0/22', '95.161.64.0/20', '149.154.160.0/20', '185.76.151.0/24', '2001:67c:4e8::/48', '2001:b28:f23d::/48', '2001:b28:f23f::/48', '2a0a:f280::/32')
+        try {
+            New-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -Direction Outbound -Action Block -RemoteAddress $ipsTg -Profile Any -ErrorAction SilentlyContinue | Out-Null
+            New-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -Direction Inbound -Action Block -RemoteAddress $ipsTg -Profile Any -ErrorAction SilentlyContinue | Out-Null
+        } catch {}
+    }
 }
 # Reponer el DNS si algun candado lo tiene trabado (cada minuto, aunque lo cambien a mano)
 $dnsObj = $null
@@ -1379,6 +1394,32 @@ $tDesbloquear = {
     Desbloquear-Dominios @($Arg) 'OptimizadorPC'
     Paso 'Listo! Páginas desbloqueadas' 100
 }
+# Rangos de servidores de Telegram (se cortan con el firewall; no se saltea con DNS seguro)
+$IpsTelegram = @('91.108.4.0/22', '91.108.8.0/22', '91.108.12.0/22', '91.108.16.0/22', '91.108.20.0/22', '91.108.56.0/22', '95.161.64.0/20', '149.154.160.0/20', '185.76.151.0/24', '2001:67c:4e8::/48', '2001:b28:f23d::/48', '2001:b28:f23f::/48', '2a0a:f280::/32')
+$tTelegramOn = {
+    Log ''
+    Paso 'Bloqueando Telegram (app y web)' 40
+    $ips = @('91.108.4.0/22', '91.108.8.0/22', '91.108.12.0/22', '91.108.16.0/22', '91.108.20.0/22', '91.108.56.0/22', '95.161.64.0/20', '149.154.160.0/20', '185.76.151.0/24', '2001:67c:4e8::/48', '2001:b28:f23d::/48', '2001:b28:f23f::/48', '2a0a:f280::/32')
+    try { Get-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue } catch {}
+    try {
+        $null = New-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -Direction Outbound -Action Block -RemoteAddress $ips -Profile Any -ErrorAction Stop
+        $null = New-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -Direction Inbound -Action Block -RemoteAddress $ips -Profile Any -ErrorAction Stop
+        Log '   Se cortó la conexión a los servidores de Telegram (app y web).'
+    } catch { Log ('   No se pudo crear la regla del firewall: ' + $_.Exception.Message) }
+    $null = Bloquear-Dominios @('telegram.org', 't.me', 'telegram.me', 'telegram.dog', 'tx.me', 'desktop.telegram.org') 'OptimizadorPC'
+    Paso 'Listo! Telegram bloqueado' 100
+}
+$tTelegramOff = {
+    Log ''
+    Paso 'Desbloqueando Telegram' 40
+    try { Get-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue } catch {}
+    $null = Desbloquear-Dominios @('telegram.org', 't.me', 'telegram.me', 'telegram.dog', 'tx.me', 'desktop.telegram.org') 'OptimizadorPC'
+    Paso 'Listo! Telegram desbloqueado' 100
+}
+$tTelegramEstado = {
+    $r = @(Get-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -ErrorAction SilentlyContinue)
+    $Sync.Datos = @{ On = ($r.Count -gt 0) }
+}
 $tListaBloqueo = {
     # Listas completas: si están bloqueadas, se actualizan solas una vez por semana
     $grandes = @{}
@@ -1427,6 +1468,7 @@ $tListaBloqueo = {
     $deListas = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($cat in @($UrlListas.Keys)) { foreach ($d in (Leer-ListaGrande $cat)) { [void]$deListas.Add($d) } }
     $Sync.Datos = @(Dominios-Bloqueados 'OptimizadorPC' | Where-Object { -not $deListas.Contains([string]$_) })
+    try { $Sync.TgOn = (@(Get-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -ErrorAction SilentlyContinue).Count -gt 0) } catch { $Sync.TgOn = $false }
 }
 $tListaGrande = {
     Log ''
@@ -1461,7 +1503,10 @@ $tCandadoCrear = {
     # Si ahora está puesto el DNS Familiar, el candado también lo traba (el guardián lo repone solo)
     $dns = ''
     if (([string]$Sync.EstadoVivo.DNS) -like '208.67.222.123*') { $dns = '208.67.222.123,208.67.220.123' }
-    $r = Enviar-Pedido @{ Tipo = 'crear'; Nombre = $Arg.Nombre; Categoria = $Arg.Categoria; Dominios = $doms; Dias = $Arg.Dias; Clave = $Arg.Clave; Lista = $lista; Dns = $dns }
+    # Si Telegram está bloqueado por firewall, el candado también lo traba
+    $tg = ''
+    try { if (@(Get-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -ErrorAction SilentlyContinue).Count -gt 0) { $tg = '1' } } catch {}
+    $r = Enviar-Pedido @{ Tipo = 'crear'; Nombre = $Arg.Nombre; Categoria = $Arg.Categoria; Dominios = $doms; Dias = $Arg.Dias; Clave = $Arg.Clave; Lista = $lista; Dns = $dns; Tg = $tg }
     if ($lista) { $null = Marcar-ListaSincronizada $lista }
     $Sync.Datos = $r
     if ($r -and $r.Ok) {
@@ -5423,6 +5468,7 @@ $script:WebsBloqueadas = @()
 function Llenar-Bloqueo {
     $script:WebsBloqueadas = @(@($Sync.Datos) | Where-Object { $_ })
     if ($Sync.Grandes) { $script:Grandes = $Sync.Grandes }
+    $script:TgOn = [bool]$Sync.TgOn
     Leer-CandadosUI
     Filtrar-Webs
 }
@@ -5446,7 +5492,13 @@ function Filtrar-Webs {
         if (-not $q -and $UrlListasUI.ContainsKey($script:VistaWeb)) { $items += , (Item-ListaGrande $script:VistaWeb) }
         foreach ($d in $ListasRapidas[$script:VistaWeb]) {
             if ($q -and ([string]$d).ToLower().IndexOf($q) -lt 0) { continue }
-            if ($ya.ContainsKey($d)) { $items += , (Item-Web $d $mapa) }
+            if ($script:VistaWeb -eq 'mensajeria') {
+                if ($script:TgOn) {
+                    if (@(@($script:CandadosAct) | Where-Object { $_ -and $_.Tg }).Count -gt 0) { $items += , @{ T = $d; E = '🔒 bloqueado'; C = $cAcentoSuave; M = $false; D = $d } }
+                    else { $items += , @{ T = $d; E = 'Bloqueado'; C = $cAmarillo; M = $false; D = $d } }
+                } else { $items += , @{ T = $d; E = 'Sin bloquear'; C = $cTexto2; M = $true; D = $d } }
+            }
+            elseif ($ya.ContainsKey($d)) { $items += , (Item-Web $d $mapa) }
             else { $items += , @{ T = $d; E = 'Sin bloquear'; C = $cTexto2; M = $true; D = $d } }
         }
         $listaWebs.Tag.Vacio = 'No hay páginas que coincidan.'
@@ -5457,7 +5509,9 @@ function Filtrar-Webs {
 # El botón de abajo dice "Bloquear" o "Desbloquear" según lo que esté marcado
 function Actualizar-BotonWebs {
     $t = 'Desbloquear las marcadas'
-    if ($script:VistaWeb -ne '') {
+    if ($script:VistaWeb -eq 'mensajeria') {
+        if ($script:TgOn) { $t = 'Desbloquear Telegram' } else { $t = 'Bloquear Telegram por completo' }
+    } elseif ($script:VistaWeb -ne '') {
         $ya = @{}; foreach ($d in $script:WebsBloqueadas) { $ya[[string]$d] = 1 }
         $marc = @(Lista-Marcadas $listaWebs)
         $sin = @($marc | Where-Object { -not (Esta-Bloqueada ([string]$_) $ya) })
@@ -5511,6 +5565,17 @@ $btnBloquear.Add_Click({
     $null = Iniciar-Tarea $tBloquear @($lista) { [void](Aviso-BloqueoFallo); Cargar-Bloqueo }
 })
 $btnDesbloquear.Add_Click({
+    if ($script:VistaWeb -eq 'mensajeria') {
+        # Telegram se bloquea por firewall (app y web), no por el archivo hosts
+        $tgOn = $false; try { $tgOn = @(Get-NetFirewallRule -DisplayName 'Optimizador bloqueo: Telegram' -ErrorAction SilentlyContinue).Count -gt 0 } catch {}
+        if ($tgOn) {
+            if (@(@($script:CandadosAct) | Where-Object { $_ -and $_.Tg }).Count -gt 0) { Mostrar-Aviso ('Telegram tiene candado y no se puede desbloquear sin la contraseña.' + "`n`n" + 'Para sacarlo, tocá "Candados".'); return }
+            $null = Iniciar-Tarea $tTelegramOff $null { Cargar-Bloqueo }
+        } else {
+            $null = Iniciar-Tarea $tTelegramOn $null { Cargar-Bloqueo }
+        }
+        return
+    }
     if ($script:VistaWeb -ne '') {
         # En una categoría: si hay marcadas sin bloquear, se bloquean; si todas las marcadas ya están bloqueadas, se desbloquean
         $ya = @{}; foreach ($d in $script:WebsBloqueadas) { $ya[[string]$d] = 1 }

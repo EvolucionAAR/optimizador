@@ -4123,36 +4123,24 @@ function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [
     $est = New-Texto 'Revisando...' 0 0 110 58 $fNegrita $cTexto2
     $est.TextAlign = 'MiddleRight'
     $card.Controls.Add((Reg $est 'der' 0 -1 76))
-    $sw = New-Object System.Windows.Forms.Panel
-    $sw.Size = New-Object System.Drawing.Size(54, 30)
-    $sw.Top = 14
-    $sw.BackColor = $cPanel
-    $sw.Cursor = [System.Windows.Forms.Cursors]::Hand
-    Doble-Buffer $sw
-    # Recortar el interruptor con forma de pastilla, así no se ve el cuadrado de fondo detrás
-    $rutaSw = Ruta-Redonda 1 1 ($sw.Width - 3) ($sw.Height - 3) 13
-    $sw.Region = New-Object System.Drawing.Region($rutaSw)
-    $rutaSw.Dispose()
-    $sw.Tag = $clave
-    $sw.Add_Paint({
+    # El interruptor se dibuja DENTRO de la tarjeta (sin panel aparte), así no queda ningún cuadrado de fondo detrás
+    $card.Add_Paint({
         param($s, $e)
+        $it = $script:Inter[[string]$s.Tag]; if (-not $it) { return }
         $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
-        $g.Clear($s.Parent.BackColor)
-        $on = $script:Inter[$s.Tag].On
-        $col = $cBorde
-        if ($on -eq $true) { $col = $cAcento }
-        $ruta = Ruta-Redonda 1 1 ($s.Width - 3) ($s.Height - 3) 13
-        Pintar-Metal $g $ruta 1 ($s.Height - 3) $col 18
+        $sw2 = 54; $sh = 30
+        $sx = $s.Width - 14 - $sw2; $sy = [int](($s.Height - $sh) / 2)
+        $col = $cBorde; if ($it.On -eq $true) { $col = $cAcento }
+        $ruta = Ruta-Redonda $sx $sy $sw2 $sh 15
+        Pintar-Metal $g $ruta $sy $sh $col 18
         $ruta.Dispose()
-        $kx = 4
-        if ($on -eq $true) { $kx = $s.Width - 27 }
-        $perilla = Ruta-Redonda $kx 4 21 21 10.5
-        Pintar-Metal $g $perilla 4 21 (Color '#e9ecf2') 10
+        $kx = $sx + 4; if ($it.On -eq $true) { $kx = $sx + $sw2 - 27 }
+        $perilla = Ruta-Redonda $kx ($sy + 4) 21 21 10.5
+        Pintar-Metal $g $perilla ($sy + 4) 21 (Color '#e9ecf2') 10
         $perilla.Dispose()
     })
-    $card.Controls.Add((Reg $sw 'der' 0 -1 14))
-    $script:Inter[$clave] = @{ Sw = $sw; Est = $est; On = $null; Si = $alActivar; No = $alDesactivar; Titulo = $titulo }
-    foreach ($ctl in @($card, $t, $d, $est, $sw)) {
+    $script:Inter[$clave] = @{ Sw = $card; Est = $est; On = $null; Si = $alActivar; No = $alDesactivar; Titulo = $titulo }
+    foreach ($ctl in @($card, $t, $d, $est)) {
         $ctl.Tag = $clave
         $ctl.Cursor = [System.Windows.Forms.Cursors]::Hand
         $ctl.Add_Click({

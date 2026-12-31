@@ -4537,20 +4537,22 @@ function Lay-Inicio {
     $script:donMem.SetBounds(($pad + $dw + $gap), $y0, $dw, $dh)
     $script:donDisco.SetBounds(($pad + 2 * ($dw + $gap)), $y0, ($W - 2 * $pad - 2 * ($dw + $gap)), $dh)
     $y1 = $y0 + $dh + $gv
-    $ch = [Math]::Max(180, $H - $y1 - $fin)
+    # La tarjeta ocupa lo que queda de ventana, y las filas se comprimen para entrar TODAS sin cortarse (sin barra)
+    $nf = $script:specRows.Count
+    $top0 = 44
+    $ch = [Math]::Max(150, $H - $y1 - $fin)
     $cwL = [int](($W - 2 * $pad - $gap) * 0.45)
     $cwR = $W - 2 * $pad - $gap - $cwL
     $cardEquipo.SetBounds($pad, $y1, $cwL, $ch)
     $cardConsume.SetBounds(($pad + $cwL + $gap), $y1, $cwR, $ch)
-    # Tu equipo: las filas se reparten según el alto de la tarjeta, para que entren todas sin cortarse
-    $nf = $script:specRows.Count
-    $top0 = 46
-    $paso = [Math]::Max(24, [Math]::Min(34, [int](($ch - $top0 - 14) / [Math]::Max(1, $nf))))
+    $paso = [Math]::Max(18, [Math]::Min(34, [int](($ch - $top0 - 10) / [Math]::Max(1, $nf))))
+    $rh = [Math]::Max(16, [Math]::Min(20, $paso - 2))
+    $koff = [Math]::Max(1, [int](($paso - $rh) / 2))
     for ($i = 0; $i -lt $nf; $i++) {
         $rw = $script:specRows[$i]; $ry = $top0 + $i * $paso
         $rw.Sep.SetBounds(18, $ry, ($cwL - 36), 1)
-        $rw.K.Top = $ry + 8
-        $rw.V.SetBounds(150, ($ry + 8), [Math]::Max(40, $cwL - 150 - 18), 20)
+        $rw.K.SetBounds(18, ($ry + $koff), 130, $rh)
+        $rw.V.SetBounds(150, ($ry + $koff), [Math]::Max(40, $cwL - 150 - 18), $rh)
     }
     Lay-Consume
 }

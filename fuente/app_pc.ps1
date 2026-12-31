@@ -4248,7 +4248,7 @@ $NoAjuste = { param($k) $null = Iniciar-Tarea $tToggle @{ K = $k; On = $false } 
 function Inter-Ajuste($sub, [int]$y, [string]$k, [string]$titulo, [string]$desc) { Agregar-Interruptor $sub $y $k $titulo $desc $SiAjuste $NoAjuste }
 
 # Fila para ELEGIR una opción (un solo valor con varias alternativas, estilo segmentos)
-$script:Opciones = @()
+$script:OpcionesWin = @()
 function Opcion-Reg($panel, [int]$y, [string]$titulo, [string]$desc, [string]$path, [string]$name, [string]$tipo, $ops, [bool]$reinicio = $false) {
     $card = New-Tarjeta $panel $y 86
     $t = New-Texto $titulo 16 8 300 22 $fNegrita $cTexto
@@ -4259,10 +4259,10 @@ function Opcion-Reg($panel, [int]$y, [string]$titulo, [string]$desc, [string]$pa
     $opsSeg = @(); foreach ($o in $ops) { $opsSeg += , @{ Texto = $o.T; Valor = [string]$o.V } }
     $dato = @{ Path = $path; Name = $name; Tipo = $tipo; Reinicio = $reinicio }
     $seg = New-Segmentos $card 16 52 $opsSeg { param($v, $d) $null = Iniciar-Tarea $tOpcionReg @{ Path = $d.Path; Name = $d.Name; Tipo = $d.Tipo; Val = [int]$v; Reinicio = $d.Reinicio } } 32 $dato
-    $script:Opciones += , @{ Seg = $seg; Path = $path; Name = $name }
+    $script:OpcionesWin += , @{ Seg = $seg; Path = $path; Name = $name }
 }
 function Marcar-Opciones {
-    foreach ($o in $script:Opciones) {
+    foreach ($o in $script:OpcionesWin) {
         $v = Leer-Reg $o.Path $o.Name
         if ($null -ne $v) { Segmentos-Marcar $o.Seg ([string][int]$v) } else { Segmentos-Marcar $o.Seg '' }
     }

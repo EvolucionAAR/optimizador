@@ -3565,7 +3565,7 @@ $secciones = @{}
 $botonesMenu = @{}
 $logo = New-Object System.Windows.Forms.Panel
 $logo.Dock = 'Top'
-$logo.Height = 84
+$logo.Height = 136
 $logo.BackColor = $cLateral
 Doble-Buffer $logo
 $logo.Add_Paint({
@@ -3585,7 +3585,7 @@ $logo.Cursor = [System.Windows.Forms.Cursors]::Hand
 $logo.Add_Click({ if ($script:VolverInicio) { & $script:VolverInicio } })
 
 $menu = @(
-    @('#GENERAL', 0), @('Inicio', 0xE9D9), @('Rendimiento', 0xE945), @('Juegos', 0xE7FC),
+    @('#GENERAL', 0), @('Rendimiento', 0xE945), @('Juegos', 0xE7FC),
     @('#MANTENIMIENTO', 0), @('Limpieza', 0xE74D), @('Internet', 0xE774), @('Windows 11', 0xE770), @('Seguridad', 0xE72E), @('Herramientas', 0xE90F),
     @('#TU DÍA', 0), @('Productividad', 0xE823), @('Bienestar', 0xE734),
     @('#PERSONALIZACIÓN', 0), @('Apariencia', 0xE790)
@@ -3689,6 +3689,35 @@ foreach ($par in $menu) {
 $script:menuH = $yMenu + 8
 
 $lateral.Controls.Add($logo)
+
+# Botón "Inicio" fijo, debajo del logo (siempre visible, no se desplaza con el resto del menú)
+$inicioFijo = New-Object System.Windows.Forms.Panel
+$inicioFijo.Dock = 'Bottom'
+$inicioFijo.Height = 50
+$inicioFijo.BackColor = $cLateral
+$inicioFijo.Cursor = [System.Windows.Forms.Cursors]::Hand
+Doble-Buffer $inicioFijo
+$inicioFijo.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+    $act = ($script:SeccionActual -eq 'Inicio')
+    if ($act) {
+        $ruta = Ruta-Redonda 10 5 ($s.Width - 20) ($s.Height - 10) 10
+        Pintar-Metal $g $ruta 5 ($s.Height - 10) $cPanel2 12; $ruta.Dispose()
+        $bar = Ruta-Redonda 10 13 4 ($s.Height - 26) 2; $g.FillPath((Pincel $cAcento), $bar); $bar.Dispose()
+    } elseif ($script:MenuHover -eq '__inicio__') {
+        $ruta = Ruta-Redonda 10 5 ($s.Width - 20) ($s.Height - 10) 10; $g.FillPath((Pincel $cPanel), $ruta); $ruta.Dispose()
+    }
+    $colT = $cTexto2; $colI = $cTexto2
+    if ($act) { $colT = $cTexto; $colI = $cAcentoSuave }
+    if ($fIconos) { [System.Windows.Forms.TextRenderer]::DrawText($g, ([string][char]0xE80F), $fIconos, (New-Object System.Drawing.Rectangle(22, 0, 30, $s.Height)), $colI, [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, NoPrefix') }
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Inicio', $fSub, (New-Object System.Drawing.Rectangle(60, 0, 150, $s.Height)), $colT, [System.Windows.Forms.TextFormatFlags]'VerticalCenter, NoPrefix')
+})
+$inicioFijo.Add_Click({ Mostrar-Seccion 'Inicio' })
+$inicioFijo.Add_MouseEnter({ $script:MenuHover = '__inicio__'; $this.Invalidate() })
+$inicioFijo.Add_MouseLeave({ $script:MenuHover = $null; $this.Invalidate() })
+$logo.Controls.Add($inicioFijo)
+$script:btnInicioFijo = $inicioFijo
 
 $pieLateral = New-Object System.Windows.Forms.Panel
 $pieLateral.Dock = 'Bottom'
@@ -5461,6 +5490,7 @@ function Mostrar-Seccion([string]$nombre) {
     Cerrar-Menu
     $script:SeccionActual = $nombre
     foreach ($k in $secciones.Keys) { $secciones[$k].Visible = ($k -eq $nombre) }
+    if ($script:btnInicioFijo) { $script:btnInicioFijo.Invalidate() }
     Ajustar-Derecha
     foreach ($k in $botonesMenu.Keys) {
         $m = $botonesMenu[$k]

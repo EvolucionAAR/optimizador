@@ -4318,7 +4318,7 @@ function New-Donut([string]$tit, $col) {
 function New-MiniGauge($tit, $col) {
     $p = New-Object System.Windows.Forms.Panel
     $p.BackColor = $cPanel
-    $p.Size = New-Object System.Drawing.Size(200, 58)
+    $p.Size = New-Object System.Drawing.Size(232, 58)
     $p.Tag = @{ Pct = 0; Col = $col; Tit = $tit; Val = '-' }
     Doble-Buffer $p
     $p.Add_Paint({
@@ -4808,10 +4808,12 @@ $sLim = Nueva-Seccion 'Limpieza' 'Limpieza' 'Liberá espacio sin perder nada tuy
 $pestLim = New-Pestanas $sLim 70 @('Limpiar', 'Grandes y viejos', 'Duplicados', 'Qué ocupa', 'Restos')
 # Mini gráficos en vivo arriba a la derecha (se actualizan solos con el estado del equipo)
 $script:gaugeRendMetric = 'ram'
-$script:gaugeRend = New-MiniGauge 'MEMORIA' $cViol
-$sVel.Controls.Add((Reg $script:gaugeRend 'der' 0 -1 10)); $script:gaugeRend.Top = 4
-$script:gaugeLim = New-MiniGauge 'DISCO' $cAmarillo
-$sLim.Controls.Add((Reg $script:gaugeLim 'der' 0 -1 10)); $script:gaugeLim.Top = 4
+$script:gaugeRend = New-MiniGauge 'MEMORIA (en vivo)' $cViol
+$script:gaugeRend.Location = New-Object System.Drawing.Point(560, 6)
+$sVel.Controls.Add((Reg $script:gaugeRend 'der' 0 -1 10)); $script:gaugeRend.Top = 6
+$script:gaugeLim = New-MiniGauge 'DISCO (en vivo)' $cAmarillo
+$script:gaugeLim.Location = New-Object System.Drawing.Point(560, 6)
+$sLim.Controls.Add((Reg $script:gaugeLim 'der' 0 -1 10)); $script:gaugeLim.Top = 6
 function Actualizar-Gauges($d) {
     if (-not $d) { return }
     if ($script:gaugeRend) {
@@ -5632,8 +5634,8 @@ function Mostrar-Seccion([string]$nombre) {
 function Ir-A([string]$sec, [string]$tab, [string]$metric) {
     if ($metric -and $script:gaugeRend) {
         $script:gaugeRendMetric = $metric
-        if ($metric -eq 'cpu') { $script:gaugeRend.Tag.Tit = 'PROCESADOR'; $script:gaugeRend.Tag.Col = $cVerde }
-        else { $script:gaugeRend.Tag.Tit = 'MEMORIA'; $script:gaugeRend.Tag.Col = $cViol }
+        if ($metric -eq 'cpu') { $script:gaugeRend.Tag.Tit = 'PROCESADOR (en vivo)'; $script:gaugeRend.Tag.Col = $cVerde }
+        else { $script:gaugeRend.Tag.Tit = 'MEMORIA (en vivo)'; $script:gaugeRend.Tag.Col = $cViol }
     }
     Mostrar-Seccion $sec
     if ($tab) {

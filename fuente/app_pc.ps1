@@ -3551,7 +3551,7 @@ $logo.Cursor = [System.Windows.Forms.Cursors]::Hand
 $logo.Add_Click({ if ($script:VolverInicio) { & $script:VolverInicio } })
 
 $menu = @(
-    @('#GENERAL', 0), @('Resumen', 0xE9D9), @('Rendimiento', 0xE945), @('Juegos', 0xE7FC),
+    @('#GENERAL', 0), @('Inicio', 0xE9D9), @('Rendimiento', 0xE945), @('Juegos', 0xE7FC),
     @('#MANTENIMIENTO', 0), @('Limpieza', 0xE74D), @('Internet', 0xE774), @('Windows 11', 0xE770), @('Seguridad', 0xE72E), @('Herramientas', 0xE90F),
     @('#TU DÍA', 0), @('Productividad', 0xE823), @('Bienestar', 0xE734),
     @('#PERSONALIZACIÓN', 0), @('Apariencia', 0xE790)
@@ -3807,7 +3807,7 @@ $actividad.Controls.Add($cabezaAct)
 
 function Log-Pantalla([string]$t) { Lista-Log $txtLog $t; Lista-AlFinal $txtLog }
 
-function On-Dash { return ($script:SeccionActual -eq 'Resumen' -and $pestInicio -and $pestInicio.Actual -eq 'Estado') }
+function On-Dash { return ($script:SeccionActual -eq 'Inicio' -and $pestInicio -and $pestInicio.Actual -eq 'Estado') }
 function Estado-Visible {
     $estadoBar.Visible = ($form.ClientSize.Height -ge 760 -and -not (On-Dash))
 }
@@ -4577,7 +4577,7 @@ function Llenar-Inicio($d) {
 }
 
 
-$sInicio = Nueva-Seccion 'Resumen' 'Resumen' 'Optimizá la PC con un solo botón y mirá todo lo que cambiaste.'
+$sInicio = Nueva-Seccion 'Inicio' 'Resumen' 'Optimizá la PC con un solo botón y mirá todo lo que cambiaste.'
 $pestInicio = New-Pestanas $sInicio 70 @('Estado', 'Optimizar', 'Puntaje', 'Cambios activos', 'Historial')
 $secInicio.Dock = 'Fill'
 $pestInicio.Paneles['Estado'].Controls.Add($secInicio)
@@ -5433,7 +5433,7 @@ function Mostrar-Seccion([string]$nombre) {
     }
     Aplicar-Layout
     switch ($nombre) {
-        'Resumen' { Lay-Inicio; Llenar-Estado; Llenar-Historial }
+        'Inicio' { Lay-Inicio; Llenar-Estado; Llenar-Historial }
         'Rendimiento' { Auto-Cargar $pestVel.Actual }
         'Limpieza' { Auto-Cargar $pestLim.Actual }
         'Juegos' { Auto-Cargar $pestGam.Actual }
@@ -5446,7 +5446,7 @@ function Mostrar-Seccion([string]$nombre) {
     # Dejar a la vista en el menú la sección actual (así siempre encontrás Resumen)
     $vis = $menuBox.ClientSize.Height
     if ($vis -gt 10) {
-        if ($nombre -eq 'Resumen') { Menu-Scroll -9999 }
+        if ($nombre -eq 'Inicio') { Menu-Scroll -9999 }
         else {
             foreach ($mi in $script:menuItems) {
                 if ($mi.C.Tag -eq $nombre) {
@@ -6723,7 +6723,7 @@ $form.Add_Shown({
     Mostrar-EstadoClave
     $lblConexion.Text = '●  Abierto como administrador'
     $lblConexion.ForeColor = $cVerde
-    Mostrar-Seccion 'Resumen'
+    Mostrar-Seccion 'Inicio'
     Menu-Scroll 0
     Ajustar-Tamanos
     Pomo-Reiniciar

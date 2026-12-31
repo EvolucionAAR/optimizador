@@ -224,6 +224,53 @@ $Ayudantes = {
             @('HKLM:\SOFTWARE\Policies\BraveSoftware\Brave', 'DnsOverHttpsMode', 'String', 'off'),
             @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS', 'Enabled', 'DWord', 0),
             @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS', 'Locked', 'DWord', 1))
+        # ----- Windows 11 (debloat) -----
+        w_defender = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet', 'SubmitSamplesConsent', 'DWord', 2))
+        w_ubic = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors', 'DisableLocation', 'DWord', 1))
+        w_finddev = @(@('HKLM:\SOFTWARE\Policies\Microsoft\FindMyDevice', 'AllowFindMyDevice', 'DWord', 0))
+        w_tipsbloqueo = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', 'SubscribedContent-338387Enabled', 'DWord', 0), @('HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', 'RotatingLockScreenOverlayEnabled', 'DWord', 0))
+        w_ads365 = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent', 'DisableConsumerAccountStateContent', 'DWord', 1))
+        w_homeconfig = @(@('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'SettingsPageVisibility', 'String', 'hide:home'))
+        w_recall = @(@('HKCU:\Software\Policies\Microsoft\Windows\WindowsAI', 'DisableAIDataAnalysis', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI', 'DisableAIDataAnalysis', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI', 'AllowRecallEnablement', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI', 'TurnOffSavingSnapshots', 'DWord', 1), @('HKCU:\Software\Policies\Microsoft\Windows\WindowsAI', 'DisableClickToDo', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI', 'DisableClickToDo', 'DWord', 1), @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'RecallPin', 'DWord', 0))
+        w_aisvc = @(@('HKLM:\SYSTEM\CurrentControlSet\Services\WSAIFabricSvc', 'Start', 'DWord', 3))
+        w_officecop = @(@('HKCU:\Software\Microsoft\Office\16.0\Word\Options', 'EnableCopilot', 'DWord', 0), @('HKCU:\Software\Microsoft\Office\16.0\Excel\Options', 'EnableCopilot', 'DWord', 0), @('HKCU:\Software\Microsoft\Office\16.0\PowerPoint\Options', 'Enable Copilot in Settings', 'DWord', 0), @('HKCU:\Software\Microsoft\Office\16.0\OneNote\Options\Copilot', 'CopilotEnabled', 'DWord', 0), @('HKCU:\Software\Microsoft\Office\16.0\OneNote\Options\Copilot', 'CopilotNotebooksEnabled', 'DWord', 0), @('HKCU:\Software\Microsoft\Office\16.0\OneNote\Options\Copilot', 'CopilotSkittleEnabled', 'DWord', 0))
+        w_paintai = @(@('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint', 'DisableCocreator', 'DWord', 1), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint', 'DisableGenerativeFill', 'DWord', 1), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint', 'DisableImageCreator', 'DWord', 1), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint', 'DisableGenerativeErase', 'DWord', 1), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint', 'DisableRemoveBackground', 'DWord', 1))
+        w_notepadai = @(@('HKLM:\SOFTWARE\Policies\WindowsNotepad', 'DisableAIFeatures', 'DWord', 1))
+        w_edgeai = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'CopilotCDPPageContext', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'CopilotPageContext', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HubsSidebarEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'Microsoft365CopilotChatIconEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'EdgeEntraCopilotPageContext', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'EdgeHistoryAISearchEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'ComposeInlineEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'GenAILocalFoundationalModelSettings', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'NewTabPageBingChatEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'BuiltInAIAPIsEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'AIGenThemesEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'ShareBrowsingHistoryWithCopilotSearchAllowed', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'CopilotCoworkToolActionsEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'CopilotAddressBarSuggestionsEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'CopilotNewTabPageEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'M365LinksAutoOpenCopilotEnabled', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'RemixAvailability', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'BlueprintGWAAvailability', 'DWord', 0))
+        w_chromeai = @(@('HKLM:\SOFTWARE\Policies\Google\Chrome', 'AIModeSettings', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'AutofillPredictionSettings', 'DWord', 2), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'ChromeSuggestionsSettings', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'CreateThemesSettings', 'DWord', 2), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'DevToolsGenAiSettings', 'DWord', 2), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'FindAndFillWithGeminiSettings', 'DWord', 2), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'GeminiSettings', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'GeminiSparkSettings', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'GenAILocalFoundationalModelSettings', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'HelpMeWriteSettings', 'DWord', 2), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'HistorySearchSettings', 'DWord', 2), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'SearchContentSharingSettings', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'SmartTabSharingSettings', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'TabCompareSettings', 'DWord', 2), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'ThirdPartyAiChatSettings', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'VoiceTypingSettings', 'DWord', 2))
+        w_bing = @(@('HKCU:\Software\Policies\Microsoft\Windows\Explorer', 'DisableSearchBoxSuggestions', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'AllowCortana', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'CortanaConsent', 'DWord', 0))
+        w_cloudsearch = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search', 'AllowCloudSearch', 'DWord', 0))
+        w_storesug = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\SearchSettings', 'IsStoreSuggestionsEnabled', 'DWord', 0))
+        w_webview = @(@('HKLM:\SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\1694661260', 'EnabledState', 'DWord', 1))
+        w_startrec = @(@('HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer', 'HideRecommendedSection', 'DWord', 1))
+        w_startphone = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Start\Companions\Microsoft.YourPhone_8wekyb3d8bbwe', 'IsEnabled', 'DWord', 0))
+        w_startuser = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Start', 'HideUserInformation', 'DWord', 1))
+        w_tbizq = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'TaskbarAl', 'DWord', 0))
+        w_taskview = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'ShowTaskViewButton', 'DWord', 0))
+        w_endtask = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings', 'TaskbarEndTask', 'DWord', 1))
+        w_lastactive = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'LastActiveClick', 'DWord', 1))
+        w_ext = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'HideFileExt', 'DWord', 0))
+        w_ocultos = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'Hidden', 'DWord', 1))
+        w_home = @(@('HKCU:\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}', '@', 'String', 'CLSID_MSGraphHomeFolder'), @('HKCU:\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}', 'System.IsPinnedToNameSpaceTree', 'DWord', 0), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowHome', 'CheckedValue', 'DWord', 1), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowHome', 'DefaultValue', 'DWord', 0), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowHome', 'HKeyRoot', 'DWord', -2147483647), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowHome', 'Id', 'DWord', 13), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowHome', 'RegPath', 'String', 'Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}'), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowHome', 'Text', 'String', 'Show Home'), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowHome', 'Type', 'String', 'checkbox'), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowHome', 'UncheckedValue', 'DWord', 0), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowHome', 'ValueName', 'String', 'System.IsPinnedToNameSpaceTree'))
+        w_gallery = @(@('HKCU:\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}', 'System.IsPinnedToNameSpaceTree', 'DWord', 0), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowGallery', 'CheckedValue', 'DWord', 1), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowGallery', 'DefaultValue', 'DWord', 0), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowGallery', 'HKeyRoot', 'DWord', -2147483647), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowGallery', 'Id', 'DWord', 13), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowGallery', 'RegPath', 'String', 'Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}'), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowGallery', 'Text', 'String', 'Show Gallery'), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowGallery', 'Type', 'String', 'checkbox'), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowGallery', 'UncheckedValue', 'DWord', 0), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowGallery', 'ValueName', 'String', 'System.IsPinnedToNameSpaceTree'))
+        w_onedrive = @(@('HKCU:\Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}', 'System.IsPinnedToNameSpaceTree', 'DWord', 0), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowOneDrive', 'CheckedValue', 'DWord', 1), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowOneDrive', 'DefaultValue', 'DWord', 0), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowOneDrive', 'HKeyRoot', 'DWord', -2147483647), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowOneDrive', 'Id', 'DWord', 13), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowOneDrive', 'RegPath', 'String', 'Software\\Classes\\CLSID\\{018D5C66-4533-4307-9B53-224DE2ED1FE6}'), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowOneDrive', 'Text', 'String', 'Show OneDrive'), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowOneDrive', 'Type', 'String', 'checkbox'), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowOneDrive', 'UncheckedValue', 'DWord', 0), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\NavPane\ShowOneDrive', 'ValueName', 'String', 'System.IsPinnedToNameSpaceTree'))
+        w_preload = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'ShouldPrelaunchFileExplorer', 'DWord', 0))
+        w_menuclasico = @(@('HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32', '@', 'String', ''), @('HKCU:\Software\Classes\CLSID\{51668040-5e31-4023-bbe3-149163bd80f1}\InprocServer32', '@', 'String', ''))
+        w_storagesense = @(@('HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy', '01', 'DWord', 0))
+        w_startupdelay = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize', 'Startupdelayinmsec', 'DWord', 0), @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize', 'WaitForIdleState', 'DWord', 0))
+        w_lockscreen = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization', 'NoLockScreen', 'DWord', 1))
+        w_standbynet = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9', 'ACSettingIndex', 'DWord', 0), @('HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9', 'DCSettingIndex', 'DWord', 0))
+        w_gamebar = @(@('HKCU:\SOFTWARE\Microsoft\GameBar', 'UseNexusForGameBarEnabled', 'DWord', 0), @('HKCR:\ms-gamebar', '@', 'String', 'URL:ms-gamebar'), @('HKCR:\ms-gamebar', 'URL Protocol', 'String', ''), @('HKCR:\ms-gamebar', 'NoOpenWith', 'String', ''), @('HKCR:\ms-gamebar\shell\open\command', '@', 'String', '%SystemRoot%/System32/systray.exe'), @('HKCR:\ms-gamebarservices', '@', 'String', 'URL:ms-gamebarservices'), @('HKCR:\ms-gamebarservices', 'URL Protocol', 'String', ''), @('HKCR:\ms-gamebarservices', 'NoOpenWith', 'String', ''), @('HKCR:\ms-gamebarservices\shell\open\command', '@', 'String', '%SystemRoot%/System32/systray.exe'))
+        w_updasap = @(@('HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings', 'IsContinuousInnovationOptedIn', 'DWord', 0))
+        w_noreboot = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', 'NoAutoRebootWithLoggedOnUsers', 'DWord', 1), @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU', 'AUOptions', 'DWord', 4))
+        w_nodrivers = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate', 'ExcludeWUDriversInQualityUpdate', 'DWord', 1), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching', 'SearchOrderConfig', 'DWord', 3), @('HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UpdatePolicy\PolicyState', 'ExcludeWUDrivers', 'DWord', 1))
+        w_noautoapp = @(@('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Device Metadata', 'PreventDeviceMetadataFromNetwork', 'DWord', 1), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Installer', 'DisableCoInstallers', 'DWord', 1), @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager', 'DisableWpbtExecution', 'DWord', 1))
+        w_bitlocker = @(@('HKLM:\SYSTEM\CurrentControlSet\Control\BitLocker', 'PreventDeviceEncryption', 'DWord', 1))
+        w_nosnap = @(@('HKCU:\Control Panel\Desktop', 'WindowArrangementActive', 'String', '0'))
+        w_nosnapassist = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'SnapAssist', 'DWord', 0))
+        w_nosnaplayout = @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'EnableSnapBar', 'DWord', 0), @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'EnableSnapAssistFlyout', 'DWord', 0))
+        w_altab = @(@('HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced', 'MultiTaskingAltTabFilter', 'DWord', 3))
+        w_brave = @(@('HKLM:\Software\Policies\BraveSoftware\Brave', 'BraveVPNDisabled', 'DWord', 1), @('HKLM:\Software\Policies\BraveSoftware\Brave', 'BraveWalletDisabled', 'DWord', 1), @('HKLM:\Software\Policies\BraveSoftware\Brave', 'BraveAIChatEnabled', 'DWord', 0), @('HKLM:\Software\Policies\BraveSoftware\Brave', 'BraveRewardsDisabled', 'DWord', 1), @('HKLM:\Software\Policies\BraveSoftware\Brave', 'BraveTalkDisabled', 'DWord', 1), @('HKLM:\Software\Policies\BraveSoftware\Brave', 'BraveNewsDisabled', 'DWord', 1))
     }
 
     # Devuelve los valores de un ajuste como lista, aunque tenga uno solo
@@ -840,6 +887,53 @@ $Notas = @{
     entrega = 'Windows baja sus actualizaciones solo de Microsoft, sin compartirlas.'
     edge = 'Se nota la próxima vez que prendas la PC.'
     widgets = 'Se nota del todo al reiniciar la PC.'
+    # ----- Windows 11 -----
+    w_defender = 'Defender deja de subir archivos de ejemplo a Microsoft.'
+    w_ubic = 'Windows y las apps dejan de usar tu ubicación.'
+    w_finddev = 'Windows deja de rastrear dónde está la PC.'
+    w_tipsbloqueo = 'Saca los textos y sugerencias de la pantalla de bloqueo.'
+    w_ads365 = 'Saca la publicidad de Office en la pantalla de Configuración.'
+    w_homeconfig = 'Configuración abre directo en la lista, sin la portada con avisos.'
+    w_recall = 'Windows deja de sacar capturas de lo que hacés para su memoria con IA.'
+    w_aisvc = 'El componente de IA de Windows no se inicia solo.'
+    w_officecop = 'Saca Copilot de Word, Excel y los demás de Office.'
+    w_paintai = 'Saca las funciones de IA del Paint.'
+    w_notepadai = 'Saca las funciones de IA del Bloc de notas.'
+    w_edgeai = 'Saca las funciones de IA del navegador Edge.'
+    w_chromeai = 'Saca las funciones de IA del navegador Chrome.'
+    w_bing = 'El buscador del menú Inicio no muestra resultados web ni Copilot.'
+    w_cloudsearch = 'El buscador no usa archivos de tu cuenta en la nube.'
+    w_storesug = 'El buscador no sugiere apps de la Microsoft Store.'
+    w_webview = 'El menú Inicio no carga contenido web extra.'
+    w_startrec = 'Saca la lista de archivos y apps recomendados del menú Inicio.'
+    w_startphone = 'Saca el panel del celular del menú Inicio.'
+    w_startuser = 'No muestra tu nombre y correo abajo del menú Inicio.'
+    w_tbizq = 'Pone los iconos de la barra de tareas a la izquierda, como Windows 10.'
+    w_taskview = 'Saca el botón de vista de tareas de la barra.'
+    w_endtask = 'Agrega "Finalizar tarea" al tocar con el botón derecho en la barra.'
+    w_lastactive = 'Al tocar un icono agrupado, abre directo la última ventana que usaste.'
+    w_ext = 'Ves el final de los archivos (.jpg, .pdf, .exe): más seguro contra engaños.'
+    w_ocultos = 'El Explorador muestra los archivos y carpetas ocultos.'
+    w_home = 'Saca la sección Inicio del panel izquierdo del Explorador.'
+    w_gallery = 'Saca la Galería del panel izquierdo del Explorador.'
+    w_onedrive = 'Saca el acceso a OneDrive del panel izquierdo (no lo desinstala).'
+    w_preload = 'Windows no deja el Explorador cargado de antemano (ahorra memoria).'
+    w_menuclasico = 'Vuelve el menú del botón derecho de Windows 10, sin "Mostrar más opciones".'
+    w_storagesense = 'Windows no borra archivos solo para liberar espacio.'
+    w_startupdelay = 'Los programas de inicio arrancan sin la espera que mete Windows.'
+    w_lockscreen = 'Al prender, va directo a la clave sin la pantalla previa.'
+    w_standbynet = 'La PC no usa internet mientras está suspendida (ahorra batería).'
+    w_gamebar = 'Saca la barra de juego de Windows (Win+G).'
+    w_updasap = 'Windows espera un poco antes de instalar actualizaciones nuevas.'
+    w_noreboot = 'Windows no reinicia la PC por su cuenta mientras la estás usando.'
+    w_nodrivers = 'Windows no baja drivers nuevos automáticamente (los ponés vos).'
+    w_noautoapp = 'Windows no instala solo las apps que sugiere el fabricante.'
+    w_bitlocker = 'Evita que Windows cifre el disco solo. OJO: baja algo de seguridad.'
+    w_nosnap = 'Las ventanas no se acomodan solas al arrastrarlas a los bordes.'
+    w_nosnapassist = 'No sugiere llenar el resto de la pantalla con otras ventanas.'
+    w_nosnaplayout = 'Saca los diseños que aparecen al pasar por el botón de maximizar.'
+    w_altab = 'Alt+Tab muestra solo ventanas, no las pestañas del navegador.'
+    w_brave = 'Saca funciones de más del navegador Brave (si lo tenés).'
 }
 $NombresAjustes = @{
     energia = 'Máximo rendimiento'; visual = 'Efectos visuales al mínimo'; transp = 'Sin transparencias'; fondoapps = 'Apps en segundo plano apagadas'
@@ -851,8 +945,55 @@ $NombresAjustes = @{
     arranqueapps = 'Programas de inicio sin espera'; cierre = 'Apagado y cierre más rápidos'; mmcss = 'Prioridad máxima para juegos'; red = 'Red sin límites en juegos'
     timer = 'Temporizador de alta precisión'; pantallacompleta = 'Pantalla completa real'; vbs = 'Aislamiento del núcleo apagado'
     usb = 'USB sin ahorro de energía'; redahorro = 'Placa de red sin ahorro de energía'; entrega = 'Sin compartir actualizaciones'; edge = 'Edge sin quedarse abierto por atrás'; widgets = 'Sin widgets ni Copilot'
+    # ----- Windows 11 -----
+    w_defender = 'No enviar muestras a Microsoft Defender'
+    w_ubic = 'Ubicación apagada'
+    w_finddev = '"Encontrar mi dispositivo" apagado'
+    w_tipsbloqueo = 'Sin datos curiosos en la pantalla de bloqueo'
+    w_ads365 = 'Sin anuncios de Microsoft 365 en Configuración'
+    w_homeconfig = 'Sin página de Inicio en Configuración'
+    w_recall = 'Windows Recall apagado'
+    w_aisvc = 'Servicio de IA sin arrancar solo'
+    w_officecop = 'Copilot de Office apagado'
+    w_paintai = 'IA de Paint apagada'
+    w_notepadai = 'IA del Bloc de notas apagada'
+    w_edgeai = 'IA de Edge apagada'
+    w_chromeai = 'IA de Chrome apagada'
+    w_bing = 'Buscador del Inicio sin internet (Bing)'
+    w_cloudsearch = 'Buscar sin tu cuenta de Microsoft'
+    w_storesug = 'Sin sugerencias de la Tienda al buscar'
+    w_webview = 'Menú Inicio más liviano'
+    w_startrec = 'Sin "Recomendado" en el Inicio'
+    w_startphone = 'Sin Phone Link en el Inicio'
+    w_startuser = 'Ocultar tu cuenta en el Inicio'
+    w_tbizq = 'Botones de la barra a la izquierda'
+    w_taskview = 'Sin botón "Vista de tareas"'
+    w_endtask = '"Finalizar tarea" con clic derecho'
+    w_lastactive = 'Clic en el icono abre la última ventana'
+    w_ext = 'Mostrar extensiones de archivos'
+    w_ocultos = 'Mostrar archivos ocultos'
+    w_home = 'Sin "Inicio" en el Explorador'
+    w_gallery = 'Sin "Galería" en el Explorador'
+    w_onedrive = 'Sin OneDrive en el Explorador'
+    w_preload = 'Explorador sin precargar'
+    w_menuclasico = 'Menú clic derecho clásico (completo)'
+    w_storagesense = 'Sensor de almacenamiento apagado'
+    w_startupdelay = 'Programas de inicio sin demora'
+    w_lockscreen = 'Sin pantalla de bloqueo'
+    w_standbynet = 'Sin internet en suspensión'
+    w_gamebar = 'Barra de juego (Game Bar) apagada'
+    w_updasap = 'No instalar updates apenas salen'
+    w_noreboot = 'No reiniciar solo por updates'
+    w_nodrivers = 'Windows Update sin drivers'
+    w_noautoapp = 'Sin apps de fabricante automáticas'
+    w_bitlocker = 'Sin cifrado automático BitLocker'
+    w_nosnap = 'Sin acomodo automático de ventanas'
+    w_nosnapassist = 'Sin sugerencia de acomodo'
+    w_nosnaplayout = 'Sin diseños de acomodo'
+    w_altab = 'Alt+Tab sin pestañas de Edge'
+    w_brave = 'Brave sin extras'
 }
-$AjustesFinos = @('respuesta', 'nucleos', 'throttling', 'menus', 'arranqueapps', 'cierre', 'mmcss', 'red', 'timer', 'pantallacompleta', 'vbs', 'hags', 'nagle', 'usb', 'redahorro')
+$AjustesFinos = @('respuesta', 'nucleos', 'throttling', 'menus', 'arranqueapps', 'cierre', 'mmcss', 'red', 'timer', 'pantallacompleta', 'vbs', 'hags', 'nagle', 'usb', 'redahorro') + @('w_defender', 'w_ubic', 'w_finddev', 'w_tipsbloqueo', 'w_ads365', 'w_homeconfig', 'w_recall', 'w_aisvc', 'w_officecop', 'w_paintai', 'w_notepadai', 'w_edgeai', 'w_chromeai', 'w_bing', 'w_cloudsearch', 'w_storesug', 'w_webview', 'w_startrec', 'w_startphone', 'w_startuser', 'w_tbizq', 'w_taskview', 'w_endtask', 'w_lastactive', 'w_ext', 'w_ocultos', 'w_home', 'w_gallery', 'w_onedrive', 'w_preload', 'w_menuclasico', 'w_storagesense', 'w_startupdelay', 'w_lockscreen', 'w_standbynet', 'w_gamebar', 'w_updasap', 'w_noreboot', 'w_nodrivers', 'w_noautoapp', 'w_bitlocker', 'w_nosnap', 'w_nosnapassist', 'w_nosnaplayout', 'w_altab', 'w_brave')
 $ServiciosLista = @(
     @{ N = 'DiagTrack'; T = 'Envío de datos de uso a Microsoft'; D = 'Manda información de cómo usás la PC.' }
     @{ N = 'dmwappushservice'; T = 'Mensajes de datos de Microsoft'; D = 'Ayuda al envío de datos. Casi nadie lo necesita.' }
@@ -987,7 +1128,7 @@ $tRefresco = {
     $d.doh = ([string](Leer-Reg 'HKLM:\SOFTWARE\Policies\Google\Chrome' 'DnsOverHttpsMode') -eq 'off')
     $d.autolimpieza = [bool](Get-ScheduledTask -TaskName 'OptimizadorPC-LimpiezaSemanal' -ErrorAction SilentlyContinue)
     if ($o.ContainsKey('servicios')) { $d.SERV = $o['servicios'].Count } else { $d.SERV = 0 }
-    foreach ($k in 'respuesta', 'nucleos', 'throttling', 'menus', 'arranqueapps', 'cierre', 'mmcss', 'red', 'timer', 'pantallacompleta', 'vbs', 'usb', 'redahorro', 'entrega', 'edge', 'widgets') { $d[$k] = $o.ContainsKey($k) }
+    foreach ($k in 'respuesta', 'nucleos', 'throttling', 'menus', 'arranqueapps', 'cierre', 'mmcss', 'red', 'timer', 'pantallacompleta', 'vbs', 'usb', 'redahorro', 'entrega', 'edge', 'widgets', 'w_defender', 'w_ubic', 'w_finddev', 'w_tipsbloqueo', 'w_ads365', 'w_homeconfig', 'w_recall', 'w_aisvc', 'w_officecop', 'w_paintai', 'w_notepadai', 'w_edgeai', 'w_chromeai', 'w_bing', 'w_cloudsearch', 'w_storesug', 'w_webview', 'w_startrec', 'w_startphone', 'w_startuser', 'w_tbizq', 'w_taskview', 'w_endtask', 'w_lastactive', 'w_ext', 'w_ocultos', 'w_home', 'w_gallery', 'w_onedrive', 'w_preload', 'w_menuclasico', 'w_storagesense', 'w_startupdelay', 'w_lockscreen', 'w_standbynet', 'w_gamebar', 'w_updasap', 'w_noreboot', 'w_nodrivers', 'w_noautoapp', 'w_bitlocker', 'w_nosnap', 'w_nosnapassist', 'w_nosnaplayout', 'w_altab', 'w_brave') { $d[$k] = $o.ContainsKey($k) }
     $d.BLOQ = (Dominios-Bloqueados 'OptimizadorPC').Count
     $d.CONC = (Test-Path -LiteralPath ([System.IO.Path]::Combine($CarpetaDatos, 'concentracion.json')))
     try {
@@ -3315,7 +3456,7 @@ $logo.Add_Click({ if ($script:VolverInicio) { & $script:VolverInicio } })
 
 $menu = @(
     @('#GENERAL', 0), @('Resumen', 0xE9D9), @('Rendimiento', 0xE945), @('Juegos', 0xE7FC),
-    @('#MANTENIMIENTO', 0), @('Limpieza', 0xE74D), @('Internet', 0xE774), @('Seguridad', 0xE72E), @('Herramientas', 0xE90F),
+    @('#MANTENIMIENTO', 0), @('Limpieza', 0xE74D), @('Internet', 0xE774), @('Windows 11', 0xE770), @('Seguridad', 0xE72E), @('Herramientas', 0xE90F),
     @('#TU DÍA', 0), @('Productividad', 0xE823), @('Bienestar', 0xE734),
     @('#PERSONALIZACIÓN', 0), @('Apariencia', 0xE790)
 )
@@ -4787,6 +4928,81 @@ foreach ($k in $Pausas.Keys) { Agregar-Interruptor $sub $yp $k $Pausas[$k].T $Pa
 # ==========================================================
 #   SECCIÓN: Seguridad
 # ==========================================================
+# ==========================================================
+#   SECCIÓN: Windows 11 (quitar lo que no usás)
+# ==========================================================
+$sWin = Nueva-Seccion 'Windows 11' 'Windows 11' 'Sacale a Windows 11 lo que no usás: anuncios, IA, rastreo y cosas de más. Cada cosa se puede volver atrás, y antes del primer cambio del día se crea un punto de restauración.'
+$pestWin = New-Pestanas $sWin 70 @('Privacidad', 'IA', 'Inicio', 'Barra', 'Explorador', 'Sistema', 'Updates')
+
+# --- pestaña Privacidad ---
+$subW = $pestWin.Paneles['Privacidad']
+Inter-Ajuste $subW 0 'w_defender' 'No enviar muestras a Microsoft Defender' 'Defender deja de subir archivos de ejemplo a Microsoft.'
+Inter-Ajuste $subW 66 'w_ubic' 'Ubicación apagada' 'Windows y las apps dejan de usar tu ubicación.'
+Inter-Ajuste $subW 132 'w_finddev' '"Encontrar mi dispositivo" apagado' 'Windows deja de rastrear dónde está la PC.'
+Inter-Ajuste $subW 198 'w_tipsbloqueo' 'Sin datos curiosos en la pantalla de bloqueo' 'Saca los textos y sugerencias de la pantalla de bloqueo.'
+Inter-Ajuste $subW 264 'w_ads365' 'Sin anuncios de Microsoft 365 en Configuración' 'Saca la publicidad de Office en la pantalla de Configuración.'
+Inter-Ajuste $subW 330 'w_homeconfig' 'Sin página de Inicio en Configuración' 'Configuración abre directo en la lista, sin la portada con avisos.'
+
+# --- pestaña IA ---
+$subW = $pestWin.Paneles['IA']
+Inter-Ajuste $subW 0 'w_recall' 'Windows Recall apagado' 'Windows deja de sacar capturas de lo que hacés para su memoria con IA.'
+Inter-Ajuste $subW 66 'w_aisvc' 'Servicio de IA sin arrancar solo' 'El componente de IA de Windows no se inicia solo.'
+Inter-Ajuste $subW 132 'w_officecop' 'Copilot de Office apagado' 'Saca Copilot de Word, Excel y los demás de Office.'
+Inter-Ajuste $subW 198 'w_paintai' 'IA de Paint apagada' 'Saca las funciones de IA del Paint.'
+Inter-Ajuste $subW 264 'w_notepadai' 'IA del Bloc de notas apagada' 'Saca las funciones de IA del Bloc de notas.'
+Inter-Ajuste $subW 330 'w_edgeai' 'IA de Edge apagada' 'Saca las funciones de IA del navegador Edge.'
+Inter-Ajuste $subW 396 'w_chromeai' 'IA de Chrome apagada' 'Saca las funciones de IA del navegador Chrome.'
+
+# --- pestaña Inicio ---
+$subW = $pestWin.Paneles['Inicio']
+Inter-Ajuste $subW 0 'w_bing' 'Buscador del Inicio sin internet (Bing)' 'El buscador del menú Inicio no muestra resultados web ni Copilot.'
+Inter-Ajuste $subW 66 'w_cloudsearch' 'Buscar sin tu cuenta de Microsoft' 'El buscador no usa archivos de tu cuenta en la nube.'
+Inter-Ajuste $subW 132 'w_storesug' 'Sin sugerencias de la Tienda al buscar' 'El buscador no sugiere apps de la Microsoft Store.'
+Inter-Ajuste $subW 198 'w_webview' 'Menú Inicio más liviano' 'El menú Inicio no carga contenido web extra.'
+Inter-Ajuste $subW 264 'w_startrec' 'Sin "Recomendado" en el Inicio' 'Saca la lista de archivos y apps recomendados del menú Inicio.'
+Inter-Ajuste $subW 330 'w_startphone' 'Sin Phone Link en el Inicio' 'Saca el panel del celular del menú Inicio.'
+Inter-Ajuste $subW 396 'w_startuser' 'Ocultar tu cuenta en el Inicio' 'No muestra tu nombre y correo abajo del menú Inicio.'
+
+# --- pestaña Barra ---
+$subW = $pestWin.Paneles['Barra']
+Inter-Ajuste $subW 0 'w_tbizq' 'Botones de la barra a la izquierda' 'Pone los iconos de la barra de tareas a la izquierda, como Windows 10.'
+Inter-Ajuste $subW 66 'w_taskview' 'Sin botón "Vista de tareas"' 'Saca el botón de vista de tareas de la barra.'
+Inter-Ajuste $subW 132 'w_endtask' '"Finalizar tarea" con clic derecho' 'Agrega "Finalizar tarea" al tocar con el botón derecho en la barra.'
+Inter-Ajuste $subW 198 'w_lastactive' 'Clic en el icono abre la última ventana' 'Al tocar un icono agrupado, abre directo la última ventana que usaste.'
+Inter-Ajuste $subW 264 'w_nosnap' 'Sin acomodo automático de ventanas' 'Las ventanas no se acomodan solas al arrastrarlas a los bordes.'
+Inter-Ajuste $subW 330 'w_nosnapassist' 'Sin sugerencia de acomodo' 'No sugiere llenar el resto de la pantalla con otras ventanas.'
+Inter-Ajuste $subW 396 'w_nosnaplayout' 'Sin diseños de acomodo' 'Saca los diseños que aparecen al pasar por el botón de maximizar.'
+Inter-Ajuste $subW 462 'w_altab' 'Alt+Tab sin pestañas de Edge' 'Alt+Tab muestra solo ventanas, no las pestañas del navegador.'
+
+# --- pestaña Explorador ---
+$subW = $pestWin.Paneles['Explorador']
+Inter-Ajuste $subW 0 'w_ext' 'Mostrar extensiones de archivos' 'Ves el final de los archivos (.jpg, .pdf, .exe): más seguro contra engaños.'
+Inter-Ajuste $subW 66 'w_ocultos' 'Mostrar archivos ocultos' 'El Explorador muestra los archivos y carpetas ocultos.'
+Inter-Ajuste $subW 132 'w_home' 'Sin "Inicio" en el Explorador' 'Saca la sección Inicio del panel izquierdo del Explorador.'
+Inter-Ajuste $subW 198 'w_gallery' 'Sin "Galería" en el Explorador' 'Saca la Galería del panel izquierdo del Explorador.'
+Inter-Ajuste $subW 264 'w_onedrive' 'Sin OneDrive en el Explorador' 'Saca el acceso a OneDrive del panel izquierdo (no lo desinstala).'
+Inter-Ajuste $subW 330 'w_preload' 'Explorador sin precargar' 'Windows no deja el Explorador cargado de antemano (ahorra memoria).'
+Inter-Ajuste $subW 396 'w_brave' 'Brave sin extras' 'Saca funciones de más del navegador Brave (si lo tenés).'
+
+# --- pestaña Sistema ---
+$subW = $pestWin.Paneles['Sistema']
+Inter-Ajuste $subW 0 'w_menuclasico' 'Menú clic derecho clásico (completo)' 'Vuelve el menú del botón derecho de Windows 10, sin "Mostrar más opciones".'
+Inter-Ajuste $subW 66 'w_storagesense' 'Sensor de almacenamiento apagado' 'Windows no borra archivos solo para liberar espacio.'
+Inter-Ajuste $subW 132 'w_startupdelay' 'Programas de inicio sin demora' 'Los programas de inicio arrancan sin la espera que mete Windows.'
+Inter-Ajuste $subW 198 'w_lockscreen' 'Sin pantalla de bloqueo' 'Al prender, va directo a la clave sin la pantalla previa.'
+Inter-Ajuste $subW 264 'w_standbynet' 'Sin internet en suspensión' 'La PC no usa internet mientras está suspendida (ahorra batería).'
+Inter-Ajuste $subW 330 'w_gamebar' 'Barra de juego (Game Bar) apagada' 'Saca la barra de juego de Windows (Win+G).'
+
+# --- pestaña Updates ---
+$subW = $pestWin.Paneles['Updates']
+Agregar-Nota $subW 0 'Esto toca cómo se actualiza Windows y algo de seguridad. Para el día a día va bien; si dudás, dejalos como están. Todo es reversible.' 44
+Inter-Ajuste $subW 52 'w_updasap' 'No instalar updates apenas salen' 'Windows espera un poco antes de instalar actualizaciones nuevas.'
+Inter-Ajuste $subW 118 'w_noreboot' 'No reiniciar solo por updates' 'Windows no reinicia la PC por su cuenta mientras la estás usando.'
+Inter-Ajuste $subW 184 'w_nodrivers' 'Windows Update sin drivers' 'Windows no baja drivers nuevos automáticamente (los ponés vos).'
+Inter-Ajuste $subW 250 'w_noautoapp' 'Sin apps de fabricante automáticas' 'Windows no instala solo las apps que sugiere el fabricante.'
+Inter-Ajuste $subW 316 'w_bitlocker' 'Sin cifrado automático BitLocker' 'Evita que Windows cifre el disco solo. OJO: baja algo de seguridad.'
+
+
 $sSeg = Nueva-Seccion 'Seguridad' 'Seguridad y privacidad' 'Revisá que la PC esté protegida y que Windows no mande tus datos.'
 $pestSeg = New-Pestanas $sSeg 70 @('Revisión', 'Privacidad')
 $sub = $pestSeg.Paneles['Revisión']
@@ -5193,7 +5409,7 @@ function Llenar-Estado {
     if ($d.UP) { $tarjetas['Prendida hace'].Text = (Formato-Duracion $d.UP) }
     if ($d.MEMTOTAL) { $lblModelo.Text = $env:COMPUTERNAME + '  -  ' + [Math]::Round($d.MEMTOTAL / 1GB) + ' GB de RAM' }
     $lblActualizado.Text = 'Actualizado ' + (Get-Date -Format 'HH:mm:ss')
-    foreach ($k in 'energia', 'visual', 'transp', 'fondoapps', 'gamemode', 'dvr', 'mouse', 'hags', 'ventana', 'nagle', 'toast', 'clip', 'inicio', 'telemetria', 'anuncios', 'sugerencias', 'actividad', 'busquedaweb', 'autolimpieza', 'respuesta', 'nucleos', 'throttling', 'menus', 'arranqueapps', 'cierre', 'mmcss', 'red', 'timer', 'pantallacompleta', 'vbs', 'usb', 'redahorro', 'entrega', 'edge', 'widgets') { Poner-Interruptor $k ([bool]$d[$k]) }
+    foreach ($k in 'energia', 'visual', 'transp', 'fondoapps', 'gamemode', 'dvr', 'mouse', 'hags', 'ventana', 'nagle', 'toast', 'clip', 'inicio', 'telemetria', 'anuncios', 'sugerencias', 'actividad', 'busquedaweb', 'autolimpieza', 'respuesta', 'nucleos', 'throttling', 'menus', 'arranqueapps', 'cierre', 'mmcss', 'red', 'timer', 'pantallacompleta', 'vbs', 'usb', 'redahorro', 'entrega', 'edge', 'widgets', 'w_defender', 'w_ubic', 'w_finddev', 'w_tipsbloqueo', 'w_ads365', 'w_homeconfig', 'w_recall', 'w_aisvc', 'w_officecop', 'w_paintai', 'w_notepadai', 'w_edgeai', 'w_chromeai', 'w_bing', 'w_cloudsearch', 'w_storesug', 'w_webview', 'w_startrec', 'w_startphone', 'w_startuser', 'w_tbizq', 'w_taskview', 'w_endtask', 'w_lastactive', 'w_ext', 'w_ocultos', 'w_home', 'w_gallery', 'w_onedrive', 'w_preload', 'w_menuclasico', 'w_storagesense', 'w_startupdelay', 'w_lockscreen', 'w_standbynet', 'w_gamebar', 'w_updasap', 'w_noreboot', 'w_nodrivers', 'w_noautoapp', 'w_bitlocker', 'w_nosnap', 'w_nosnapassist', 'w_nosnaplayout', 'w_altab', 'w_brave') { Poner-Interruptor $k ([bool]$d[$k]) }
     Poner-Interruptor 'liviano' ([bool]($d.energia -and $d.visual -and $d.transp -and $d.fondoapps))
     foreach ($k in @($botonesDns.Keys)) { Estilo-Boton $botonesDns[$k] ($k -eq [string]$d.DNS -or ($k -eq '' -and -not (@($d.CAMBIOS) -contains 'dns'))) }
     # Cambios activos

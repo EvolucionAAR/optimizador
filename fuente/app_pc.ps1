@@ -1978,6 +1978,19 @@ $tReiniciarExplorador = {
     if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
     Paso 'Listo! Escritorio reiniciado' 100
 }
+$tOpcionReg = {
+    $a = $Arg
+    Log ''
+    Paso 'Aplicando la opción' 40
+    Poner-Reg $a.Path $a.Name $a.Val $a.Tipo
+    if ($a.Reinicio) {
+        Paso 'Aplicando (reinicio el escritorio un momento)' 70
+        Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+        Start-Sleep -Seconds 2
+        if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+    }
+    Paso 'Listo! Opción aplicada' 100
+}
 $tBateriaPC = {
     Log ''
     Paso 'Armando el informe de batería' 50
@@ -4234,6 +4247,27 @@ $SiAjuste = { param($k) $null = Iniciar-Tarea $tToggle @{ K = $k; On = $true } }
 $NoAjuste = { param($k) $null = Iniciar-Tarea $tToggle @{ K = $k; On = $false } }
 function Inter-Ajuste($sub, [int]$y, [string]$k, [string]$titulo, [string]$desc) { Agregar-Interruptor $sub $y $k $titulo $desc $SiAjuste $NoAjuste }
 
+# Fila para ELEGIR una opción (un solo valor con varias alternativas, estilo segmentos)
+$script:Opciones = @()
+function Opcion-Reg($panel, [int]$y, [string]$titulo, [string]$desc, [string]$path, [string]$name, [string]$tipo, $ops, [bool]$reinicio = $false) {
+    $card = New-Tarjeta $panel $y 86
+    $t = New-Texto $titulo 16 8 300 22 $fNegrita $cTexto
+    $card.Controls.Add((Reg $t 'full' 0 -1 12))
+    $dd = New-Texto $desc 16 30 300 20 $fChica $cTexto2
+    $dd.AutoEllipsis = $true
+    $card.Controls.Add((Reg $dd 'full' 0 -1 12))
+    $opsSeg = @(); foreach ($o in $ops) { $opsSeg += , @{ Texto = $o.T; Valor = [string]$o.V } }
+    $dato = @{ Path = $path; Name = $name; Tipo = $tipo; Reinicio = $reinicio }
+    $seg = New-Segmentos $card 16 52 $opsSeg { param($v, $d) $null = Iniciar-Tarea $tOpcionReg @{ Path = $d.Path; Name = $d.Name; Tipo = $d.Tipo; Val = [int]$v; Reinicio = $d.Reinicio } } 32 $dato
+    $script:Opciones += , @{ Seg = $seg; Path = $path; Name = $name }
+}
+function Marcar-Opciones {
+    foreach ($o in $script:Opciones) {
+        $v = Leer-Reg $o.Path $o.Name
+        if ($null -ne $v) { Segmentos-Marcar $o.Seg ([string][int]$v) } else { Segmentos-Marcar $o.Seg '' }
+    }
+}
+
 # ==========================================================
 #   SECCIÓN: Inicio
 # ==========================================================
@@ -5204,7 +5238,8 @@ Inter-Ajuste $subW 198 'w_lastactive' 'Clic en el icono abre la última ventana'
 Inter-Ajuste $subW 264 'w_nosnap' 'Sin acomodo automático de ventanas' 'Las ventanas no se acomodan solas al arrastrarlas a los bordes.'
 Inter-Ajuste $subW 330 'w_nosnapassist' 'Sin sugerencia de acomodo' 'No sugiere llenar el resto de la pantalla con otras ventanas.'
 Inter-Ajuste $subW 396 'w_nosnaplayout' 'Sin diseños de acomodo' 'Saca los diseños que aparecen al pasar por el botón de maximizar.'
-Inter-Ajuste $subW 462 'w_altab' 'Alt+Tab sin pestañas de Edge' 'Alt+Tab muestra solo ventanas, no las pestañas del navegador.'
+Opcion-Reg $subW 462 'Combinar botones de la barra' 'Cuando hay varias ventanas de un programa, cómo se juntan en la barra.' 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarGlomLevel' 'DWord' @(@{T='Siempre';V=0}, @{T='Al llenarse';V=1}, @{T='Nunca';V=2}) $true
+Opcion-Reg $subW 558 'Buscador de la barra' 'Cómo se ve el buscador al lado de Inicio.' 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' 'SearchboxTaskbarMode' 'DWord' @(@{T='Oculto';V=0}, @{T='Ícono';V=1}, @{T='Ícono y texto';V=3}, @{T='Caja';V=2}) $true
 
 # --- pestaña Explorador ---
 $subW = $pestWin.Paneles['Explorador']
@@ -5215,6 +5250,9 @@ Inter-Ajuste $subW 198 'w_gallery' 'Sin "Galería" en el Explorador' 'Saca la Ga
 Inter-Ajuste $subW 264 'w_onedrive' 'Sin OneDrive en el Explorador' 'Saca el acceso a OneDrive del panel izquierdo (no lo desinstala).'
 Inter-Ajuste $subW 330 'w_preload' 'Explorador sin precargar' 'Windows no deja el Explorador cargado de antemano (ahorra memoria).'
 Inter-Ajuste $subW 396 'w_brave' 'Brave sin extras' 'Saca funciones de más del navegador Brave (si lo tenés).'
+Opcion-Reg $subW 462 'Al abrir el Explorador' 'En qué carpeta abre cuando tocás el ícono del Explorador.' 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'LaunchTo' 'DWord' @(@{T='Inicio';V=2}, @{T='Este equipo';V=1}, @{T='Descargas';V=3}) $false
+Opcion-Reg $subW 558 'Letras de unidad (C:, D:)' 'Dónde se muestra la letra de cada disco.' 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' 'ShowDriveLettersFirst' 'DWord' @(@{T='Después';V=0}, @{T='Antes';V=4}, @{T='Ocultas';V=2}) $false
+Opcion-Reg $subW 654 'Alt+Tab muestra' 'Cuántas pestañas del navegador aparecen al hacer Alt+Tab.' 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'MultiTaskingAltTabFilter' 'DWord' @(@{T='Solo ventanas';V=3}, @{T='3';V=2}, @{T='5';V=1}, @{T='20';V=0}) $false
 
 # --- pestaña Sistema ---
 $subW = $pestWin.Paneles['Sistema']
@@ -5674,6 +5712,7 @@ function Llenar-Estado {
     if (-not $d) { return }
     Llenar-Inicio $d
     Actualizar-Gauges $d
+    Marcar-Opciones
     if ($null -ne $d.CPU) { $tarjetas['Procesador'].Text = [string]$d.CPU + '% en uso' }
     if ($d.MEMTOTAL) { $tarjetas['Memoria libre'].Text = (Tamano $d.MEMLIBRE) }
     if ($d.DISCO) { $tarjetas['Disco C libre'].Text = (Tamano $d.DISCO) }

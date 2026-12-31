@@ -4244,8 +4244,10 @@ function Inter-Ajuste($sub, [int]$y, [string]$k, [string]$titulo, [string]$desc)
 function New-Donut([string]$tit, $col) {
     $p = New-Object System.Windows.Forms.Panel
     $p.BackColor = $cPanel
-    $p.Tag = @{ Pct = 0; Col = $col; Tit = $tit; Val = '-'; Sub = '' }
+    $p.Tag = @{ Pct = 0; Col = $col; Tit = $tit; Val = '-'; Sub = ''; Goto = $null; Hint = '' }
     Doble-Buffer $p
+    $p.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $p.Add_Click({ $gt = $this.Tag.Goto; if ($gt) { Ir-A $gt.Sec $gt.Tab $gt.Metric } })
     $p.Add_Paint({
         param($s, $e)
         try {
@@ -4269,6 +4271,36 @@ function New-Donut([string]$tit, $col) {
             if ([System.Windows.Forms.TextRenderer]::MeasureText([string]$t.Val, $fNegrita).Width -gt ($s.Width - $tx - 10)) { $fv = $fDesc }   # si no entra, letra un poco más chica
             [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Val, $fv, (New-Object System.Drawing.Rectangle($tx, ($by + 24), ($s.Width - $tx - 10), 22)), $cTexto, [System.Windows.Forms.TextFormatFlags]'NoPrefix, EndEllipsis, VerticalCenter')
             [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Sub, $fChica, (New-Object System.Drawing.Point($tx, ($by + 46))), $cTexto2, [System.Windows.Forms.TextFormatFlags]'NoPrefix')
+            if ($t.Hint) {
+                $hs = [System.Windows.Forms.TextRenderer]::MeasureText([string]$t.Hint, $fChica)
+                [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Hint, $fChica, (New-Object System.Drawing.Rectangle(($s.Width - $hs.Width - 16), ($s.Height - 24), ($hs.Width + 6), 18)), $cAcentoSuave, [System.Windows.Forms.TextFormatFlags]'NoPrefix, Right')
+            }
+        } catch {}
+    })
+    return $p
+}
+
+# Mini gráfico en vivo (compacto) para mostrar un recurso dentro de su sección
+function New-MiniGauge($tit, $col) {
+    $p = New-Object System.Windows.Forms.Panel
+    $p.BackColor = $cPanel
+    $p.Size = New-Object System.Drawing.Size(200, 58)
+    $p.Tag = @{ Pct = 0; Col = $col; Tit = $tit; Val = '-' }
+    Doble-Buffer $p
+    $p.Add_Paint({
+        param($s, $e)
+        try {
+            $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+            Pintar-Tarjeta $s $g
+            $t = $s.Tag
+            $d = 40; $bx = 12; $by = [int](($s.Height - $d) / 2); $gr = 6
+            $pb = New-Object System.Drawing.Pen($cPanel2, $gr); $g.DrawEllipse($pb, ($bx + $gr / 2), ($by + $gr / 2), ($d - $gr), ($d - $gr)); $pb.Dispose()
+            $pct = [Math]::Max(0, [Math]::Min(100, [int]$t.Pct))
+            if ($pct -gt 0) { $pf = New-Object System.Drawing.Pen($t.Col, $gr); $pf.StartCap = 'Round'; $pf.EndCap = 'Round'; $g.DrawArc($pf, ($bx + $gr / 2), ($by + $gr / 2), ($d - $gr), ($d - $gr), -90, (360.0 * $pct / 100.0)); $pf.Dispose() }
+            [System.Windows.Forms.TextRenderer]::DrawText($g, ([string]$pct + '%'), $fChica, (New-Object System.Drawing.Rectangle($bx, $by, $d, $d)), $cTexto, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix')
+            $tx = $bx + $d + 10
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Tit, $fChica, (New-Object System.Drawing.Point($tx, ($by + 2))), (Aclarar $cTexto2 -20), [System.Windows.Forms.TextFormatFlags]'NoPrefix')
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$t.Val, $fNegrita, (New-Object System.Drawing.Rectangle($tx, ($by + 20), ($s.Width - $tx - 8), 20)), $cTexto, [System.Windows.Forms.TextFormatFlags]'NoPrefix, EndEllipsis, VerticalCenter')
         } catch {}
     })
     return $p
@@ -4296,6 +4328,10 @@ $secInicio.Controls.Add($lblSaludoSub)
 $script:donCpu = New-Donut 'PROCESADOR' $cVerde
 $script:donMem = New-Donut 'MEMORIA' $cViol
 $script:donDisco = New-Donut 'DISCO' $cAmarillo
+# Cada gráfico lleva a la sección para liberar ese recurso
+$script:donCpu.Tag.Goto = @{ Sec = 'Rendimiento'; Tab = 'Abierto ahora'; Metric = 'cpu' }; $script:donCpu.Tag.Hint = 'Ver apps  →'
+$script:donMem.Tag.Goto = @{ Sec = 'Rendimiento'; Tab = 'Abierto ahora'; Metric = 'ram' }; $script:donMem.Tag.Hint = 'Liberar  →'
+$script:donDisco.Tag.Goto = @{ Sec = 'Limpieza'; Tab = 'Limpiar'; Metric = '' }; $script:donDisco.Tag.Hint = 'Liberar  →'
 foreach ($dn in @($script:donCpu, $script:donMem, $script:donDisco)) { $secInicio.Controls.Add($dn) }
 
 # Tarjeta "Tu equipo"
@@ -4736,6 +4772,30 @@ $sub.Controls.Add((Reg $listaPruebas 'full' 0 0))
 # ==========================================================
 $sLim = Nueva-Seccion 'Limpieza' 'Limpieza' 'Liberá espacio sin perder nada tuyo.'
 $pestLim = New-Pestanas $sLim 70 @('Limpiar', 'Grandes y viejos', 'Duplicados', 'Qué ocupa', 'Restos')
+# Mini gráficos en vivo arriba a la derecha (se actualizan solos con el estado del equipo)
+$script:gaugeRendMetric = 'ram'
+$script:gaugeRend = New-MiniGauge 'MEMORIA' $cViol
+$sVel.Controls.Add((Reg $script:gaugeRend 'der' 0 -1 10)); $script:gaugeRend.Top = 4
+$script:gaugeLim = New-MiniGauge 'DISCO' $cAmarillo
+$sLim.Controls.Add((Reg $script:gaugeLim 'der' 0 -1 10)); $script:gaugeLim.Top = 4
+function Actualizar-Gauges($d) {
+    if (-not $d) { return }
+    if ($script:gaugeRend) {
+        if ($script:gaugeRendMetric -eq 'cpu') {
+            $script:gaugeRend.Tag.Pct = [int]$d.CPU; $script:gaugeRend.Tag.Val = ([string][int]$d.CPU + '% en uso')
+        } else {
+            $pct = 0; $val = '-'
+            if ($d.MEMTOTAL) { $pct = [int]((1 - $d.MEMLIBRE / $d.MEMTOTAL) * 100); $val = (Tamano ($d.MEMTOTAL - $d.MEMLIBRE)) + ' de ' + (Tamano $d.MEMTOTAL) }
+            $script:gaugeRend.Tag.Pct = $pct; $script:gaugeRend.Tag.Val = $val
+        }
+        $script:gaugeRend.Invalidate()
+    }
+    if ($script:gaugeLim) {
+        $pct = 0; $val = '-'
+        if ($d.DISCOT) { $pct = [int]((1 - $d.DISCO / $d.DISCOT) * 100); $val = (Tamano $d.DISCO) + ' libres' }
+        $script:gaugeLim.Tag.Pct = $pct; $script:gaugeLim.Tag.Val = $val; $script:gaugeLim.Invalidate()
+    }
+}
 Agregar-Interruptor $pestLim.Paneles['Limpiar'] 0 'autolimpieza' 'Limpieza automática semanal' 'Los domingos se borran solos los temporales, aunque el programa esté cerrado.' { param($k) $null = Iniciar-Tarea $tAutoLimpieza 'on' } { param($k) $null = Iniciar-Tarea $tAutoLimpieza 'off' }
 $aLim = Armar-PestanaApps $pestLim.Paneles['Limpiar'] 'Marcá qué borrar. Ninguna de estas cosas son archivos tuyos: son restos que Windows y los programas vuelven a crear si los necesitan.' @(@{ Texto = 'Todo'; Valor = '' }, @{ Texto = 'Recomendado'; Valor = 'rec' }) 'Limpiar lo marcado' 'Analizar de nuevo' 'Tocá "Actualizar lista" para ver cuánto se puede liberar (tarda unos minutos, no borra nada).' 66
 Estilo-Boton $aLim.Si $true
@@ -5530,6 +5590,28 @@ function Mostrar-Seccion([string]$nombre) {
     }
 }
 
+# Ir a una sección (y a una pestaña puntual), usado por los gráficos del tablero
+function Ir-A([string]$sec, [string]$tab, [string]$metric) {
+    if ($metric -and $script:gaugeRend) {
+        $script:gaugeRendMetric = $metric
+        if ($metric -eq 'cpu') { $script:gaugeRend.Tag.Tit = 'PROCESADOR'; $script:gaugeRend.Tag.Col = $cVerde }
+        else { $script:gaugeRend.Tag.Tit = 'MEMORIA'; $script:gaugeRend.Tag.Col = $cViol }
+    }
+    Mostrar-Seccion $sec
+    if ($tab) {
+        $p = $null
+        switch ($sec) {
+            'Rendimiento' { $p = $pestVel }
+            'Limpieza' { $p = $pestLim }
+            'Juegos' { $p = $pestGam }
+            'Internet' { $p = $pestNet }
+            'Herramientas' { $p = $pestHer }
+        }
+        if ($p) { Pestana-Mostrar $p $tab }
+    }
+    if ($Sync.EstadoVivo) { Actualizar-Gauges $Sync.EstadoVivo }
+}
+
 $script:Tarea = $null
 $script:AlTerminar = $null
 $script:InicioTarea = [DateTime]::Now
@@ -5591,6 +5673,7 @@ function Llenar-Estado {
     $d = $Sync.EstadoVivo
     if (-not $d) { return }
     Llenar-Inicio $d
+    Actualizar-Gauges $d
     if ($null -ne $d.CPU) { $tarjetas['Procesador'].Text = [string]$d.CPU + '% en uso' }
     if ($d.MEMTOTAL) { $tarjetas['Memoria libre'].Text = (Tamano $d.MEMLIBRE) }
     if ($d.DISCO) { $tarjetas['Disco C libre'].Text = (Tamano $d.DISCO) }

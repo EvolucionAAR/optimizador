@@ -1038,6 +1038,70 @@ $AppsWindows = @(
     @{ P = 'Microsoft.XboxApp'; N = 'Xbox (vieja)'; Ojo = 'si usás Game Pass, dejala' }
     @{ P = 'Microsoft.GamingApp'; N = 'Xbox'; Ojo = 'si usás Game Pass, dejala' }
     @{ P = 'Microsoft.XboxGamingOverlay'; N = 'Barra de juegos de Xbox'; Ojo = 'sirve para grabar y para el modo juego de Windows' }
+    # ----- extra de Win11Debloat -----
+    @{ P = 'Microsoft.3DBuilder'; N = '3D Builder' }
+    @{ P = 'Microsoft.BingFinance'; N = 'Finanzas (Bing)' }
+    @{ P = 'Microsoft.BingFoodAndDrink'; N = 'Comida y bebida (Bing)' }
+    @{ P = 'Microsoft.BingHealthAndFitness'; N = 'Salud y estado fisico (Bing)' }
+    @{ P = 'Microsoft.BingSports'; N = 'Deportes (Bing)' }
+    @{ P = 'Microsoft.BingTranslator'; N = 'Traductor (Bing)' }
+    @{ P = 'Microsoft.BingTravel'; N = 'Viajes (Bing)' }
+    @{ P = 'Microsoft.Windows.AIHub'; N = 'Centro de IA' }
+    @{ P = 'Microsoft.PCManager'; N = 'PC Manager' }
+    @{ P = 'Microsoft.Messaging'; N = 'Mensajes' }
+    @{ P = 'Microsoft.MicrosoftJournal'; N = 'Journal' }
+    @{ P = 'Microsoft.MicrosoftPowerBIForWindows'; N = 'Power BI' }
+    @{ P = 'Microsoft.MicrosoftStickyNotes'; N = 'Notas rapidas' }
+    @{ P = 'Microsoft.NetworkSpeedTest'; N = 'Test de velocidad de red' }
+    @{ P = 'Microsoft.Office.OneNote'; N = 'OneNote' }
+    @{ P = 'Microsoft.Office.Sway'; N = 'Sway' }
+    @{ P = 'Microsoft.OneConnect'; N = 'Planes moviles' }
+    @{ P = 'Microsoft.Print3D'; N = 'Imprimir en 3D' }
+    @{ P = 'Microsoft.Windows.DevHome'; N = 'Dev Home' }
+    @{ P = 'Microsoft.WindowsAlarms'; N = 'Alarmas y reloj' }
+    @{ P = 'Microsoft.WindowsSoundRecorder'; N = 'Grabadora de voz' }
+    @{ P = 'MicrosoftCorporationII.MicrosoftFamily'; N = 'Microsoft Family' }
+    @{ P = 'MicrosoftCorporationII.QuickAssist'; N = 'Asistencia rapida' }
+    @{ P = 'ACGMediaPlayer'; N = 'ACGMedia Player' }
+    @{ P = 'ActiproSoftwareLLC'; N = 'Actipro Software LLC' }
+    @{ P = 'AdobeSystemsIncorporated.AdobePhotoshopExpress'; N = 'Photoshop Express'; Ojo = 'si la usás, dejala' }
+    @{ P = 'Amazon.com.Amazon'; N = 'Amazon'; Ojo = 'si la usás, dejala' }
+    @{ P = 'AmazonVideo.PrimeVideo'; N = 'Prime Video'; Ojo = 'si la usás, dejala' }
+    @{ P = 'Asphalt8Airborne'; N = 'Asphalt8Airborne' }
+    @{ P = 'AutodeskSketchBook'; N = 'SketchBook'; Ojo = 'si la usás, dejala' }
+    @{ P = 'CaesarsSlotsFreeCasino'; N = 'Caesars Slots Free Casino' }
+    @{ P = 'COOKINGFEVER'; N = 'COOKINGFEVER' }
+    @{ P = 'CyberLinkMediaSuiteEssentials'; N = 'Cyber Link Media Suite Essentials' }
+    @{ P = 'DisneyMagicKingdoms'; N = 'Disney Magic Kingdoms' }
+    @{ P = 'Disney.37853FC22B2CE'; N = '37853FC22B2CE' }
+    @{ P = 'DrawboardPDF'; N = 'Drawboard PDF'; Ojo = 'si la usás, dejala' }
+    @{ P = 'Duolingo-LearnLanguagesforFree'; N = 'Duolingo'; Ojo = 'si la usás, dejala' }
+    @{ P = 'FACEBOOK.FACEBOOK'; N = 'Facebook'; Ojo = 'si la usás, dejala' }
+    @{ P = 'FarmVille2CountryEscape'; N = 'Farm Ville2Country Escape' }
+    @{ P = 'Flipboard'; N = 'Flipboard'; Ojo = 'si la usás, dejala' }
+    @{ P = 'HiddenCity'; N = 'Hidden City' }
+    @{ P = 'HULULLC.HULUPLUS'; N = 'Hulu'; Ojo = 'si la usás, dejala' }
+    @{ P = 'iHeartRadio'; N = 'iHeartRadio'; Ojo = 'si la usás, dejala' }
+    @{ P = 'Facebook.Instagram'; N = 'Instagram'; Ojo = 'si la usás, dejala' }
+    @{ P = 'king.com.BubbleWitch3Saga'; N = 'Bubble Witch3Saga' }
+    @{ P = 'king.com.CandyCrushSaga'; N = 'Candy Crush Saga' }
+    @{ P = 'king.com.CandyCrushSodaSaga'; N = 'Candy Crush Soda Saga' }
+    @{ P = 'LinkedInforWindows'; N = 'LinkedIn'; Ojo = 'si la usás, dejala' }
+    @{ P = 'MarchofEmpires'; N = 'Marchof Empires' }
+    @{ P = '4DF9E0F8.Netflix'; N = 'Netflix'; Ojo = 'si la usás, dejala' }
+    @{ P = 'NYTCrossword'; N = 'NYTCrossword' }
+    @{ P = 'OneCalendar'; N = 'OneCalendar'; Ojo = 'si la usás, dejala' }
+    @{ P = 'PandoraMediaInc'; N = 'Pandora Media Inc' }
+    @{ P = 'PhototasticCollage'; N = 'Phototastic Collage' }
+    @{ P = 'PicsArt-PhotoStudio'; N = 'Pics Art-Photo Studio' }
+    @{ P = 'PolarrPhotoEditorAcademicEdition'; N = 'Polarr Photo Editor Academic Edition' }
+    @{ P = 'flaregamesGmbH.RoyalRevolt'; N = 'Royal Revolt' }
+    @{ P = 'Sidia.LiveWallpaper'; N = 'Live Wallpaper' }
+    @{ P = 'SlingTV'; N = 'Sling TV'; Ojo = 'si la usás, dejala' }
+    @{ P = 'SpotifyAB.SpotifyMusic'; N = 'Spotify'; Ojo = 'si la usás, dejala' }
+    @{ P = 'BytedancePte.Ltd.TikTok'; N = 'TikTok'; Ojo = 'si la usás, dejala' }
+    @{ P = 'TuneInRadio'; N = 'TuneIn Radio'; Ojo = 'si la usás, dejala' }
+    @{ P = 'WinZipUniversal'; N = 'WinZip'; Ojo = 'si la usás, dejala' }
 )
 $CatsLimpieza = @(
     @{ K = 'temp'; N = 'Archivos temporales de Windows y programas'; Dirs = @($env:TEMP, "$env:windir\Temp"); M = $true }
@@ -1168,6 +1232,38 @@ $tToggle = {
         Desactivar-Ajuste $k
         Paso ('Listo! ' + $NombresAjustes[$k] + ': desactivado') 100
     }
+}
+
+# ---------- Windows 11: recomendado / revertir ----------
+$tWinReco = {
+    Log ''
+    $reco = @('w_defender', 'w_ubic', 'w_finddev', 'w_tipsbloqueo', 'w_ads365', 'w_homeconfig', 'w_recall', 'w_aisvc', 'w_officecop', 'w_paintai', 'w_notepadai', 'w_edgeai', 'w_chromeai', 'w_bing', 'w_cloudsearch', 'w_storesug', 'w_webview', 'w_startrec', 'w_startphone', 'w_startuser', 'w_tbizq', 'w_taskview', 'w_endtask', 'w_lastactive', 'w_ext', 'w_ocultos', 'w_home', 'w_gallery', 'w_onedrive', 'w_preload', 'w_menuclasico', 'w_storagesense', 'w_startupdelay', 'w_lockscreen', 'w_standbynet', 'w_gamebar', 'w_nosnap', 'w_nosnapassist', 'w_nosnaplayout', 'w_altab', 'w_brave')
+    $marca = [System.IO.Path]::Combine($CarpetaDatos, 'ultimo_punto.txt')
+    $hoy = (Get-Date).ToString('yyyy-MM-dd')
+    $ultimo = ''; if (Test-Path -LiteralPath $marca) { $ultimo = ([System.IO.File]::ReadAllText($marca)).Trim() }
+    if ($ultimo -ne $hoy) {
+        Paso 'Creando un punto de restauración por seguridad' -1
+        try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue } catch {}
+        try {
+            Poner-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' 'SystemRestorePointCreationFrequency' 0 'DWord'
+            Checkpoint-Computer -Description 'Optimizador (antes de Windows 11 recomendado)' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+            [System.IO.File]::WriteAllText($marca, $hoy)
+            Log '   Punto de restauración creado.'
+        } catch { Log '   No se pudo crear el punto de restauración (sigo igual).' }
+    }
+    $i = 0
+    foreach ($k in $reco) { $i++; Paso ('Activando: ' + $NombresAjustes[$k]) ([int](100 * $i / $reco.Count)); try { Activar-Ajuste $k; Log ('   ' + $NombresAjustes[$k]) } catch {} }
+    Paso 'Listo! Quedó aplicado lo recomendado' 100
+}
+$tWinRevertir = {
+    Log ''
+    $todas = @('w_defender', 'w_ubic', 'w_finddev', 'w_tipsbloqueo', 'w_ads365', 'w_homeconfig', 'w_recall', 'w_aisvc', 'w_officecop', 'w_paintai', 'w_notepadai', 'w_edgeai', 'w_chromeai', 'w_bing', 'w_cloudsearch', 'w_storesug', 'w_webview', 'w_startrec', 'w_startphone', 'w_startuser', 'w_tbizq', 'w_taskview', 'w_endtask', 'w_lastactive', 'w_ext', 'w_ocultos', 'w_home', 'w_gallery', 'w_onedrive', 'w_preload', 'w_menuclasico', 'w_storagesense', 'w_startupdelay', 'w_lockscreen', 'w_standbynet', 'w_gamebar', 'w_updasap', 'w_noreboot', 'w_nodrivers', 'w_noautoapp', 'w_bitlocker', 'w_nosnap', 'w_nosnapassist', 'w_nosnaplayout', 'w_altab', 'w_brave')
+    $o = Leer-Originales
+    $hay = @($todas | Where-Object { $o.ContainsKey($_) })
+    if ($hay.Count -eq 0) { Paso 'No había nada de Windows 11 aplicado' 100; return }
+    $i = 0
+    foreach ($k in $hay) { $i++; Paso ('Volviendo atrás: ' + $NombresAjustes[$k]) ([int](100 * $i / $hay.Count)); try { Desactivar-Ajuste $k } catch {} }
+    Paso 'Listo! Todo volvió a como estaba' 100
 }
 
 # ---------- Limpieza ----------
@@ -4932,7 +5028,15 @@ foreach ($k in $Pausas.Keys) { Agregar-Interruptor $sub $yp $k $Pausas[$k].T $Pa
 #   SECCIÓN: Windows 11 (quitar lo que no usás)
 # ==========================================================
 $sWin = Nueva-Seccion 'Windows 11' 'Windows 11' 'Sacale a Windows 11 lo que no usás: anuncios, IA, rastreo y cosas de más. Cada cosa se puede volver atrás, y antes del primer cambio del día se crea un punto de restauración.'
-$pestWin = New-Pestanas $sWin 70 @('Privacidad', 'IA', 'Inicio', 'Barra', 'Explorador', 'Sistema', 'Updates')
+$btnWinReco = New-Boton 'Aplicar recomendado' 200 40 $true
+$btnWinReco.Location = New-Object System.Drawing.Point(0, 72)
+$sWin.Controls.Add($btnWinReco)
+$btnWinRev = New-Boton 'Revertir todo' 160 40
+$btnWinRev.Location = New-Object System.Drawing.Point(210, 72)
+$sWin.Controls.Add($btnWinRev)
+$btnWinReco.Add_Click({ Mostrar-Confirmacion ('¿Aplicar todo lo recomendado de Windows 11?' + "`n`n" + 'Activa de una vez lo seguro: privacidad, IA, buscador, barra, explorador y sistema. No toca Windows Update ni BitLocker. Todo se puede revertir.') 'Sí, aplicar' { $null = Iniciar-Tarea $tWinReco $null } })
+$btnWinRev.Add_Click({ Mostrar-Confirmacion ('¿Volver todo a como estaba?' + "`n`n" + 'Apaga todos los ajustes de Windows 11 que hayas activado y restaura los valores originales.') 'Sí, revertir' { $null = Iniciar-Tarea $tWinRevertir $null } })
+$pestWin = New-Pestanas $sWin 122 @('Privacidad', 'IA', 'Inicio', 'Barra', 'Explorador', 'Sistema', 'Updates')
 
 # --- pestaña Privacidad ---
 $subW = $pestWin.Paneles['Privacidad']

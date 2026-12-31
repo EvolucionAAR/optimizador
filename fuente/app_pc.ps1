@@ -923,7 +923,7 @@ $Notas = @{
     w_startupdelay = 'Los programas de inicio arrancan sin la espera que mete Windows.'
     w_lockscreen = 'Al prender, va directo a la clave sin la pantalla previa.'
     w_standbynet = 'La PC no usa internet mientras está suspendida (ahorra batería).'
-    w_gamebar = 'Saca la barra de juego de Windows (Win+G).'
+    w_gamebar = 'Evita que el control abra la Game Bar y corta sus avisos. Para que no abra con Win+G, sacá la app "Barra de juegos de Xbox" en Herramientas > Apps de Windows.'
     w_updasap = 'Windows espera un poco antes de instalar actualizaciones nuevas.'
     w_noreboot = 'Windows no reinicia la PC por su cuenta mientras la estás usando.'
     w_nodrivers = 'Windows no baja drivers nuevos automáticamente (los ponés vos).'
@@ -981,7 +981,7 @@ $NombresAjustes = @{
     w_startupdelay = 'Programas de inicio sin demora'
     w_lockscreen = 'Sin pantalla de bloqueo'
     w_standbynet = 'Sin internet en suspensión'
-    w_gamebar = 'Barra de juego (Game Bar) apagada'
+    w_gamebar = 'Game Bar: menos intromisión'
     w_updasap = 'No instalar updates apenas salen'
     w_noreboot = 'No reiniciar solo por updates'
     w_nodrivers = 'Windows Update sin drivers'
@@ -3079,6 +3079,18 @@ function New-ListaLinda([bool]$checks, [int]$fila = 38, $fuente = $null, [string
             else { Lista-Desplazar $s ($s.ClientSize.Height) }
             return
         }
+        $iFila = [int][Math]::Floor(($e.Y + $t.Scroll) / $t.Fila)
+        if ($iFila -ge 0 -and $iFila -lt $t.Vis.Count) {
+            $zc = Lista-ZonaCarpeta $s $t.Vis[$iFila]
+            if ($zc -and $e.X -ge $zc.X1 -and $e.X -le ($zc.X2 + 2)) {
+                $ruta = [string]$t.Vis[$iFila].D.R
+                try {
+                    if ($t.Vis[$iFila].D.Dir) { if (Test-Path -LiteralPath $ruta) { Start-Process explorer.exe -ArgumentList ('"' + $ruta + '"') } }
+                    elseif (Test-Path -LiteralPath $ruta) { Start-Process explorer.exe -ArgumentList ('/select,"' + $ruta + '"') }
+                } catch {}
+                return
+            }
+        }
         if (-not $t.Checks) {
             $i = [int][Math]::Floor(($e.Y + $t.Scroll) / $t.Fila)
             if ($t.AlTocar -and $i -ge 0 -and $i -lt $t.Vis.Count) { & $t.AlTocar $t.Vis[$i] }
@@ -3111,6 +3123,17 @@ function Lista-Ajustar($c) {
     if ($t.Scroll -lt 0) { $t.Scroll = 0 }
 }
 function Lista-Desplazar($c, [double]$d) { $c.Tag.Scroll += $d; Lista-Ajustar $c; $c.Invalidate() }
+# Zona (a la izquierda del tamaño) del mini botón "abrir carpeta" de una fila. $null si el ítem no tiene ubicación.
+function Lista-ZonaCarpeta($c, $it) {
+    if (-not ($it.D -is [hashtable]) -or -not $it.D.R) { return $null }
+    $w = $c.ClientSize.Width
+    $b = Lista-Barra $c
+    $derecha = $w - 8; if ($b.Hay) { $derecha = $w - 18 }
+    $pillLeft = $derecha
+    if ($it.E) { $pw = ([System.Windows.Forms.TextRenderer]::MeasureText([string]$it.E, $fChica)).Width + 14; $pillLeft = $derecha - $pw }
+    $x2 = $pillLeft - 8; $x1 = $x2 - 24
+    return @{ X1 = $x1; X2 = $x2 }
+}
 
 function Lista-Recalcular($c) {
     $t = $c.Tag
@@ -3247,6 +3270,17 @@ function Pintar-Lista($c, $g) {
             $ruta.Dispose()
             [System.Windows.Forms.TextRenderer]::DrawText($g, $it.E, $fChica, (New-Object System.Drawing.Rectangle($px, $y, $pw, $fila)), $it.C, [System.Windows.Forms.TextFormatFlags]'VerticalCenter, HorizontalCenter, NoPrefix, SingleLine')
             $limite = $px - 10
+        }
+        $zc = Lista-ZonaCarpeta $c $it
+        if ($zc) {
+            $cyf = $y + [int](($fila - 24) / 2)
+            if ($i -eq $t.Hover) { $rutaH = Ruta-Redonda $zc.X1 $cyf 24 24 7; $g.FillPath((Pincel $cPanel2), $rutaH); $rutaH.Dispose() }
+            if ($fIconos) {
+                [System.Windows.Forms.TextRenderer]::DrawText($g, ([string][char]0xE838), $fIconos, (New-Object System.Drawing.Rectangle($zc.X1, $y, 24, $fila)), $cAcentoSuave, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix')
+            } else {
+                $rf = Ruta-Redonda $zc.X1 ($cyf + 5) 22 14 3; $g.FillPath((Pincel $cAcentoSuave), $rf); $rf.Dispose()
+            }
+            if ($limite -gt $zc.X1 - 10) { $limite = $zc.X1 - 10 }
         }
         $col = $cTexto
         if ($it.TC) { $col = $it.TC }
@@ -4053,6 +4087,10 @@ function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [
     $sw.BackColor = $cPanel
     $sw.Cursor = [System.Windows.Forms.Cursors]::Hand
     Doble-Buffer $sw
+    # Recortar el interruptor con forma de pastilla, así no se ve el cuadrado de fondo detrás
+    $rutaSw = Ruta-Redonda 1 1 ($sw.Width - 3) ($sw.Height - 3) 13
+    $sw.Region = New-Object System.Drawing.Region($rutaSw)
+    $rutaSw.Dispose()
     $sw.Tag = $clave
     $sw.Add_Paint({
         param($s, $e)
@@ -5094,7 +5132,7 @@ Inter-Ajuste $subW 66 'w_storagesense' 'Sensor de almacenamiento apagado' 'Windo
 Inter-Ajuste $subW 132 'w_startupdelay' 'Programas de inicio sin demora' 'Los programas de inicio arrancan sin la espera que mete Windows.'
 Inter-Ajuste $subW 198 'w_lockscreen' 'Sin pantalla de bloqueo' 'Al prender, va directo a la clave sin la pantalla previa.'
 Inter-Ajuste $subW 264 'w_standbynet' 'Sin internet en suspensión' 'La PC no usa internet mientras está suspendida (ahorra batería).'
-Inter-Ajuste $subW 330 'w_gamebar' 'Barra de juego (Game Bar) apagada' 'Saca la barra de juego de Windows (Win+G).'
+Inter-Ajuste $subW 330 'w_gamebar' 'Game Bar: menos intromisión' 'Evita que el control abra la Game Bar y corta sus avisos. Para que NO abra con Win+G, sacá la app "Barra de juegos de Xbox" en Herramientas > Apps de Windows.'
 
 # --- pestaña Updates ---
 $subW = $pestWin.Paneles['Updates']

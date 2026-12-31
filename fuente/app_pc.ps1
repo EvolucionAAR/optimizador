@@ -3917,17 +3917,16 @@ function Agregar-Nota($panel, [int]$y, [string]$texto, [int]$alto = 40) {
 
 # Fila: botón a la izquierda y explicación a la derecha
 function Agregar-Fila($panel, [int]$y, [string]$texto, [string]$desc, [scriptblock]$tarea = $null) {
-    $card = New-Tarjeta $panel $y 52
-    $b = New-Boton $texto 210 40
-    $b.Location = New-Object System.Drawing.Point(6, 6)
+    $card = New-Tarjeta $panel $y 84
+    $b = New-Boton $texto 250 36
+    $b.Location = New-Object System.Drawing.Point(10, 9)
     if ($tarea) {
         $b.Tag = $tarea
         $b.Add_Click({ $null = Iniciar-Tarea $this.Tag })
     }
     $card.Controls.Add($b)
-    $l = New-Texto $desc 230 0 300 52 $fDesc $cTexto2
-    $l.TextAlign = 'MiddleLeft'
-    $card.Controls.Add((Reg $l 'full' 0 -1 12))
+    $l = New-Texto $desc 14 48 300 30 $fChica $cTexto2
+    $card.Controls.Add((Reg $l 'full' 0 -1 14))
     return $b
 }
 
@@ -5027,7 +5026,7 @@ foreach ($k in $Pausas.Keys) { Agregar-Interruptor $sub $yp $k $Pausas[$k].T $Pa
 # ==========================================================
 #   SECCIÓN: Windows 11 (quitar lo que no usás)
 # ==========================================================
-$sWin = Nueva-Seccion 'Windows 11' 'Windows 11' 'Sacale a Windows 11 lo que no usás: anuncios, IA, rastreo y cosas de más. Cada cosa se puede volver atrás, y antes del primer cambio del día se crea un punto de restauración.'
+$sWin = Nueva-Seccion 'Windows 11' 'Windows 11' 'Sacale a Windows 11 lo que no usás. Todo se puede volver atrás.'
 $btnWinReco = New-Boton 'Aplicar recomendado' 200 40 $true
 $btnWinReco.Location = New-Object System.Drawing.Point(0, 72)
 $sWin.Controls.Add($btnWinReco)
@@ -5138,11 +5137,11 @@ $sHer = Nueva-Seccion 'Herramientas' 'Herramientas' 'Reparar, revisar y mantener
 $pestHer = New-Pestanas $sHer 70 @('Útiles', 'Programas', 'Actualizar', 'Apps de Windows')
 $sub = $pestHer.Paneles['Útiles']
 $null = Agregar-Fila $sub 0 'Punto de restauración' 'Guarda una "foto" de Windows para volver atrás si algo sale mal.' $tPunto
-$btnReparar = Agregar-Fila $sub 58 'Reparar Windows' 'Busca y arregla archivos de Windows dañados. Tarda de 10 a 30 minutos.'
-$null = Agregar-Fila $sub 116 'Salud de los discos' 'Si están bien, su temperatura y cuánto se gastaron.' $tDiscos
-$null = Agregar-Fila $sub 174 'Informe de la PC' 'Un resumen con todos los datos de la PC. Para venderla o llevarla a arreglar.' $tInformePC
-$null = Agregar-Fila $sub 232 'Reiniciar el escritorio' 'Si la barra de tareas o el escritorio se trabaron, los vuelve a abrir.' $tReiniciarExplorador
-$null = Agregar-Fila $sub 290 'Informe de batería' 'Solo notebooks: cuánto carga la batería comparado con cuando era nueva.' $tBateriaPC
+$btnReparar = Agregar-Fila $sub 92 'Reparar Windows' 'Busca y arregla archivos de Windows dañados. Tarda de 10 a 30 minutos.'
+$null = Agregar-Fila $sub 184 'Salud de los discos' 'Si están bien, su temperatura y cuánto se gastaron.' $tDiscos
+$null = Agregar-Fila $sub 276 'Informe de la PC' 'Un resumen con todos los datos de la PC. Para venderla o llevarla a arreglar.' $tInformePC
+$null = Agregar-Fila $sub 368 'Reiniciar el escritorio' 'Si la barra de tareas o el escritorio se trabaron, los vuelve a abrir.' $tReiniciarExplorador
+$null = Agregar-Fila $sub 460 'Informe de batería' 'Solo notebooks: cuánto carga la batería comparado con cuando era nueva.' $tBateriaPC
 $aProg = Armar-PestanaApps $pestHer.Paneles['Programas'] 'Los programas que más ocupan aparecen arriba. Al desinstalar se abre el desinstalador de cada programa: seguí sus pasos.' @(@{ Texto = 'Todos'; Valor = '' }, @{ Texto = 'Pesados (+1 GB)'; Valor = 'pesado' }, @{ Texto = 'Instalados hace +1 año'; Valor = 'viejo' }) 'Desinstalar marcados' 'Abrir "Aplicaciones" de Windows' 'Tocá "Actualizar lista" para ver tus programas.'
 $aAct = Armar-PestanaApps $pestHer.Paneles['Actualizar'] 'Programas que tienen una versión nueva. Actualizar los hace más seguros y a veces más rápidos.' @(@{ Texto = 'Todos'; Valor = '' }) 'Actualizar marcados' 'Marcar todos y actualizar' 'Tocá "Actualizar lista" para buscar (tarda un minuto).'
 Estilo-Boton $aAct.Si $true
@@ -6709,6 +6708,8 @@ $form.Add_Shown({
     Mostrar-EstadoClave
     $lblConexion.Text = '●  Abierto como administrador'
     $lblConexion.ForeColor = $cVerde
+    # El logo de arriba a la izquierda vuelve al inicio (Resumen)
+    $script:VolverInicio = { Mostrar-Seccion 'Resumen'; Menu-Scroll -9999 }
     Mostrar-Seccion 'Resumen'
     Menu-Scroll 0
     Ajustar-Tamanos

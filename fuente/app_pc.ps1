@@ -5443,6 +5443,21 @@ function Mostrar-Seccion([string]$nombre) {
         'Herramientas' { Auto-Cargar $pestHer.Actual }
         'Seguridad' { Auto-Cargar $pestSeg.Actual }
     }
+    # Dejar a la vista en el menú la sección actual (así siempre encontrás Resumen)
+    $vis = $menuBox.ClientSize.Height
+    if ($vis -gt 10) {
+        if ($nombre -eq 'Resumen') { Menu-Scroll -9999 }
+        else {
+            foreach ($mi in $script:menuItems) {
+                if ($mi.C.Tag -eq $nombre) {
+                    $top = $mi.Y - $script:menuOff
+                    if ($top -lt 30) { Menu-Scroll ($top - 30) }
+                    elseif ($top + 44 -gt $vis) { Menu-Scroll ($top + 44 - $vis) }
+                    break
+                }
+            }
+        }
+    }
 }
 
 $script:Tarea = $null
@@ -6708,8 +6723,6 @@ $form.Add_Shown({
     Mostrar-EstadoClave
     $lblConexion.Text = '●  Abierto como administrador'
     $lblConexion.ForeColor = $cVerde
-    # El logo de arriba a la izquierda vuelve al inicio (Resumen)
-    $script:VolverInicio = { Mostrar-Seccion 'Resumen'; Menu-Scroll -9999 }
     Mostrar-Seccion 'Resumen'
     Menu-Scroll 0
     Ajustar-Tamanos

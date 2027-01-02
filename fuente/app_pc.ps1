@@ -2767,10 +2767,10 @@ $tRestaurarTodo = {
 function Color([string]$h) { return [System.Drawing.ColorTranslator]::FromHtml($h) }
 $cFondo = Color '#071230'
 $cLateral = Color '#050d26'
-$cPanel = Color '#0e1f4d'
-$cPanel2 = Color '#152a62'
-$cHover = Color '#1c3678'
-$cBorde = Color '#2b4790'
+$cPanel = Color '#152a63'
+$cPanel2 = Color '#1d3576'
+$cHover = Color '#244084'
+$cBorde = Color '#38549f'
 $cAcento = Color '#2f7bff'
 $cAcentoHover = Color '#5a9bff'
 $cAcentoSuave = Color '#9cc8ff'
@@ -2856,6 +2856,31 @@ function Pintar-Metal($g, $ruta, [float]$y, [float]$h, $base, [int]$luz = 14) {
     $lapiz = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(26, 255, 255, 255), 1)
     $g.DrawPath($lapiz, $ruta)
     $lapiz.Dispose()
+}
+
+# Fondo tipo "vidrio": base oscura + manchas de color suaves (violeta/azul/celeste)
+# para que las tarjetas semitransparentes tengan color detrás.
+function Pintar-Manchas($g, [int]$w, [int]$h) {
+    if ($w -lt 1) { $w = 1 }; if ($h -lt 1) { $h = 1 }
+    $g.SmoothingMode = 'AntiAlias'
+    $bb = New-Object System.Drawing.SolidBrush($cFondo)
+    $g.FillRectangle($bb, 0, 0, $w, $h); $bb.Dispose()
+    $manchas = @(
+        @{ cx = [int]($w * 0.10); cy = [int]($h * 0.00); r = [int]($w * 0.42); col = $cViol;            a = 78 },
+        @{ cx = [int]($w * 0.94); cy = -[int]($h * 0.06); r = [int]($w * 0.44); col = $cAcento;          a = 72 },
+        @{ cx = [int]($w * 0.82); cy = [int]($h * 1.04); r = [int]($w * 0.46); col = (Color '#38bdf8'); a = 44 },
+        @{ cx = [int]($w * 0.04); cy = [int]($h * 1.02); r = [int]($w * 0.40); col = $cViol;            a = 38 }
+    )
+    foreach ($m in $manchas) {
+        $rr = [Math]::Max(1, $m.r)
+        $ruta = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $ruta.AddEllipse(($m.cx - $rr), ($m.cy - $rr), ($rr * 2), ($rr * 2))
+        $pgb = New-Object System.Drawing.Drawing2D.PathGradientBrush($ruta)
+        $pgb.CenterColor = [System.Drawing.Color]::FromArgb($m.a, $m.col)
+        $pgb.SurroundColors = @([System.Drawing.Color]::FromArgb(0, $m.col))
+        $g.FillPath($pgb, $ruta)
+        $pgb.Dispose(); $ruta.Dispose()
+    }
 }
 
 # Color de fondo real detrás de un control (saltea los transparentes)
@@ -3968,12 +3993,10 @@ function Nueva-Seccion([string]$nombre, [string]$titulo, [string]$desc) {
     $p.BackColor = $cFondo
     $p.Visible = $false
     Doble-Buffer $p
-    # Fondo con degradé azul noche
+    # Fondo tipo vidrio con manchas de color
     $p.Add_Paint({
         param($s, $e)
-        $r = New-Object System.Drawing.RectangleF(0, 0, 10, [Math]::Max(1, $s.Height))
-        $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, (Aclarar $cFondo 5), (Aclarar $cFondo -4), [single]90)
-        $e.Graphics.FillRectangle($grad, 0, 0, $s.Width, $s.Height); $grad.Dispose()
+        Pintar-Manchas $e.Graphics $s.Width $s.Height
     })
     $p.Add_Resize({ $this.Invalidate() })
     $opciones.Controls.Add($p)
@@ -4335,9 +4358,7 @@ $secInicio.Visible = $false
 Doble-Buffer $secInicio
 $secInicio.Add_Paint({
     param($s, $e)
-    $r = New-Object System.Drawing.RectangleF(0, 0, 10, [Math]::Max(1, $s.Height))
-    $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, (Aclarar $cFondo 5), (Aclarar $cFondo -4), [single]90)
-    $e.Graphics.FillRectangle($grad, 0, 0, $s.Width, $s.Height); $grad.Dispose()
+    Pintar-Manchas $e.Graphics $s.Width $s.Height
 })
 $secInicio.Visible = $true
 $script:secDash = $secInicio

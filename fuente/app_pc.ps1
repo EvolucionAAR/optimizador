@@ -3882,9 +3882,8 @@ $pieLateral.Add_Paint({
     [System.Windows.Forms.TextRenderer]::DrawText($g, 'Todo se puede deshacer', $fNegrita, (New-Object System.Drawing.Point(42, ($cy - 14))), $cTexto, [System.Windows.Forms.TextFormatFlags]'NoPrefix')
     [System.Windows.Forms.TextRenderer]::DrawText($g, 'Cada cambio se vuelve atrás', $fChica, (New-Object System.Drawing.Point(42, ($cy + 2))), $cTexto2, [System.Windows.Forms.TextFormatFlags]'NoPrefix')
 })
-$lateral.Controls.Add($pieLateral)
+$pieLateral.Visible = $false   # cartel "Todo se puede deshacer" quitado a pedido del usuario
 $menuBox.SendToBack()
-$pieLateral.BringToFront()
 
 $fIconoGrande = $fNormal
 if ($fIconos) { $fIconoGrande = New-Object System.Drawing.Font('Segoe MDL2 Assets', 20) }
@@ -4022,7 +4021,8 @@ function Estado-Visible {
     $estadoBar.Visible = ($form.ClientSize.Height -ge 760 -and -not (On-Dash))
 }
 function Ajustar-Derecha {
-    $actividad.Visible = -not (On-Dash)
+    # El panel de la derecha solo se muestra mientras hay una tarea corriendo (el usuario no lo usa el resto del tiempo)
+    $actividad.Visible = ($null -ne $script:Tarea)
     Estado-Visible
     # El panel de la derecha apareció o se fue: hay que volver a repartir el ancho (si no, quedaba cortado o apretado)
     Aplicar-Layout
@@ -4250,7 +4250,7 @@ function Nuevo-BotonInfo($card, [string]$clave) {
 $script:Flujo = @{}
 $script:GridIcono = 'config'
 function Grid-On($panel, [int]$inicio = 0) {
-    $script:Flujo[$panel] = @{ Col = 0; Row = 0; Y0 = $inicio; Paso = 116; Icono = $script:GridIcono }
+    $script:Flujo[$panel] = @{ Col = 0; Row = 0; Y0 = $inicio; Paso = 142; Icono = $script:GridIcono }
 }
 # Reserva una celda en la grilla del panel. Devuelve @{ Modo; Y }.
 function Grid-Celda($panel, [bool]$completa = $false, [int]$alto = 104) {
@@ -4286,17 +4286,16 @@ function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [
     $f = $script:Flujo[$panel]
     if ($f) {
         # ---- Tarjeta estilo grilla (2 columnas, alta, con ícono) ----
-        $celda = Grid-Celda $panel $false 104
-        $card = New-Tarjeta-Mod $panel $celda.Y 104 $celda.Modo
+        $celda = Grid-Celda $panel $false 130
+        $card = New-Tarjeta-Mod $panel $celda.Y 130 $celda.Modo
         $card.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $t = New-Texto $titulo 62 14 200 40 $fNegrita $cTexto
+        $t = New-Texto $titulo 60 12 200 40 $fNegrita $cTexto
         $card.Controls.Add((Reg $t 'full' 0 -1 16))
-        $d = New-Texto $desc 16 56 260 34 $fChica $cTexto2
-        $d.AutoEllipsis = $true
+        $d = New-Texto $desc 16 54 260 36 $fChica $cTexto2
         $card.Controls.Add((Reg $d 'full' 0 -1 16))
-        $est = New-Texto 'Revisando...' 16 0 150 22 $fNegrita $cTexto2
+        $est = New-Texto 'Revisando...' 16 0 150 24 $fNegrita $cTexto2
         $est.TextAlign = 'MiddleLeft'
-        $card.Controls.Add((Reg $est 'full' 28 -1 78))
+        $card.Controls.Add((Reg $est 'full' 32 -1 86))
         $card.Add_Paint({
             param($s, $e)
             $it = $script:Inter[[string]$s.Tag]; if (-not $it) { return }
@@ -4308,8 +4307,8 @@ function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [
             $lp = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(90, $cAcentoSuave), 1); $g.DrawPath($lp, $rc); $lp.Dispose(); $rc.Dispose()
             $bmp = Icono $it.Icono $cAcentoSuave 20
             if ($bmp) { $g.DrawImage($bmp, ($bx + 8), ($by + 8), 20, 20) }
-            # interruptor abajo-derecha
-            $sw2 = 50; $sh = 28; $sx = $s.Width - 16 - $sw2; $sy = $s.Height - 16 - $sh
+            # interruptor abajo-derecha (fila propia, debajo de la descripción)
+            $sw2 = 50; $sh = 28; $sx = $s.Width - 16 - $sw2; $sy = $s.Height - 34
             $col = $cBorde; if ($it.On -eq $true) { $col = $cAcento }
             $ruta = Ruta-Redonda $sx $sy $sw2 $sh 14; Pintar-Metal $g $ruta $sy $sh $col 18; $ruta.Dispose()
             $kx = $sx + 4; if ($it.On -eq $true) { $kx = $sx + $sw2 - 25 }
@@ -5892,6 +5891,7 @@ function Iniciar-Tarea([scriptblock]$trabajo, $argumento = $null, [scriptblock]$
     $script:Tarea = @{ PS = $ps; RS = $rs; H = $ps.BeginInvoke() }
     $script:AlTerminar = $alTerminar
     $lblTrabajo.Text = 'Trabajando... no apagues la PC'
+    Ajustar-Derecha   # mostrar el panel de progreso mientras corre
     return $true
 }
 
@@ -7085,6 +7085,7 @@ $reloj.Add_Tick({
         $script:Tarea.PS.Dispose(); $script:Tarea.RS.Close(); $script:Tarea = $null
         $Sync.Ocupado = $false
         $lblTrabajo.Text = ''
+        Ajustar-Derecha   # terminó la tarea: ocultar el panel de la derecha
         Mostrar-Terminado
         Registrar-Historial
         $siguiente = $script:AlTerminar

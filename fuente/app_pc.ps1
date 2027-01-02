@@ -4276,7 +4276,7 @@ function Nuevo-BotonInfo($card, [string]$clave) {
 # ==========================================================
 $script:Flujo = @{}
 $script:GridIcono = 'config'
-function Grid-On($panel, [int]$inicio = 0, [int]$paso = 154) {
+function Grid-On($panel, [int]$inicio = 0, [int]$paso = 164) {
     $script:Flujo[$panel] = @{ Col = 0; Row = 0; Y0 = $inicio; Paso = $paso; Icono = $script:GridIcono }
 }
 # Reserva una celda en la grilla del panel. Devuelve @{ Modo; Y }.
@@ -4313,16 +4313,17 @@ function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [
     $f = $script:Flujo[$panel]
     if ($f) {
         # ---- Tarjeta estilo grilla (2 columnas, alta, con ícono) ----
-        $celda = Grid-Celda $panel $false 140
-        $card = New-Tarjeta-Mod $panel $celda.Y 140 $celda.Modo
+        $celda = Grid-Celda $panel $false 150
+        $card = New-Tarjeta-Mod $panel $celda.Y 150 $celda.Modo
         $card.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $t = New-Texto $titulo 60 12 200 40 $fNegrita $cTexto
+        $t = New-Texto $titulo 60 14 200 40 $fNegrita $cTexto
         $card.Controls.Add((Reg $t 'full' 0 -1 16))
-        $d = New-Texto $desc 16 54 260 34 $fChica $cTexto2
+        $d = New-Texto $desc 16 58 260 36 $fChica $cTexto2
         $card.Controls.Add((Reg $d 'full' 0 -1 16))
-        $est = New-Texto 'Revisando...' 16 0 150 24 $fNegrita $cTexto2
+        # Estado en posición fija (arriba del piso), sin depender del cálculo automático
+        $est = New-Texto 'Revisando...' 16 108 160 28 $fNegrita $cTexto2
         $est.TextAlign = 'MiddleLeft'
-        $card.Controls.Add((Reg $est 'full' 42 -1 86))
+        $card.Controls.Add((Reg $est 'full' 0 -1 86))
         $card.Add_Paint({
             param($s, $e)
             $it = $script:Inter[[string]$s.Tag]; if (-not $it) { return }
@@ -4335,7 +4336,7 @@ function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [
             $bmp = Icono $it.Icono $cAcentoSuave 20
             if ($bmp) { $g.DrawImage($bmp, ($bx + 8), ($by + 8), 20, 20) }
             # interruptor abajo-derecha (fila propia, con margen del piso)
-            $sw2 = 50; $sh = 28; $sx = $s.Width - 16 - $sw2; $sy = $s.Height - 18 - $sh
+            $sw2 = 50; $sh = 28; $sx = $s.Width - 16 - $sw2; $sy = 108
             $col = $cBorde; if ($it.On -eq $true) { $col = $cAcento }
             $ruta = Ruta-Redonda $sx $sy $sw2 $sh 14; Pintar-Metal $g $ruta $sy $sh $col 18; $ruta.Dispose()
             $kx = $sx + 4; if ($it.On -eq $true) { $kx = $sx + $sw2 - 25 }

@@ -4127,6 +4127,33 @@ function Agregar-Nota($panel, [int]$y, [string]$texto, [int]$alto = 40) {
 
 # Fila: botón a la izquierda y explicación a la derecha
 function Agregar-Fila($panel, [int]$y, [string]$texto, [string]$desc, [scriptblock]$tarea = $null) {
+    $f = $script:Flujo[$panel]
+    if ($f) {
+        # ---- Tarjeta de acción estilo grilla (2 columnas, con ícono) ----
+        $celda = Grid-Celda $panel $false 92
+        $card = New-Tarjeta-Mod $panel $celda.Y 92 $celda.Modo
+        $card.Tag = $f.Icono
+        $card.Add_Paint({
+            param($s, $e)
+            $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+            $bx = 14; $by = 14; $bs = 34
+            $rc = Ruta-Redonda $bx $by $bs $bs 10
+            $g.FillPath((Pincel ([System.Drawing.Color]::FromArgb(40, $cAcento))), $rc)
+            $lp = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(90, $cAcentoSuave), 1); $g.DrawPath($lp, $rc); $lp.Dispose(); $rc.Dispose()
+            $bmp = Icono ([string]$s.Tag) $cAcentoSuave 20
+            if ($bmp) { $g.DrawImage($bmp, ($bx + 7), ($by + 7), 20, 20) }
+        })
+        $b = New-Boton $texto 220 32
+        $b.Location = New-Object System.Drawing.Point(58, 13)
+        if ($tarea) {
+            $b.Tag = $tarea
+            $b.Add_Click({ $null = Iniciar-Tarea $this.Tag })
+        }
+        $card.Controls.Add($b)
+        $l = New-Texto $desc 16 54 260 32 $fChica $cTexto2
+        $card.Controls.Add((Reg $l 'full' 0 -1 16))
+        return $b
+    }
     $card = New-Tarjeta $panel $y 84
     $b = New-Boton $texto 250 36
     $b.Location = New-Object System.Drawing.Point(10, 9)
@@ -4249,8 +4276,8 @@ function Nuevo-BotonInfo($card, [string]$clave) {
 # ==========================================================
 $script:Flujo = @{}
 $script:GridIcono = 'config'
-function Grid-On($panel, [int]$inicio = 0) {
-    $script:Flujo[$panel] = @{ Col = 0; Row = 0; Y0 = $inicio; Paso = 142; Icono = $script:GridIcono }
+function Grid-On($panel, [int]$inicio = 0, [int]$paso = 142) {
+    $script:Flujo[$panel] = @{ Col = 0; Row = 0; Y0 = $inicio; Paso = $paso; Icono = $script:GridIcono }
 }
 # Reserva una celda en la grilla del panel. Devuelve @{ Modo; Y }.
 function Grid-Celda($panel, [bool]$completa = $false, [int]$alto = 104) {
@@ -5118,6 +5145,7 @@ $cardRes.Controls.Add((New-Texto 'milisegundos (menos es mejor)' 252 88 220 20 $
 Agregar-Nota $sub 204 'Mide la velocidad de descarga y la demora con Google, Cloudflare y servidores de juegos de Brasil y EE.UU. El detalle aparece abajo a la derecha.' 44
 
 $sub = $pestNet.Paneles['DNS']
+$script:GridIcono = 'internet'; Grid-On $sub 0 104
 Agregar-Nota $sub 0 'El DNS es como la "guía telefónica" de internet. Cambiarlo puede hacer que las páginas abran más rápido o bloquear publicidad. El violeta es el que usás ahora.' 42
 $DnsOpciones = @(
     @{ N = 'Automático'; S = @(); D = 'El de tu compañía de internet. Es lo normal.' }
@@ -5201,6 +5229,7 @@ $sub.Controls.Add((Reg $listaRed 'full' 0 30))
 $sub.Controls.Add((Reg (New-Texto 'Si ves algo que no reconocés, cambiá la contraseña del WiFi desde la configuración del router.' 0 0 400 24 $fChica $cTexto2) 'full' 26))
 
 $sub = $pestNet.Paneles['Reparar']
+Grid-On $sub 0 104
 $null = Agregar-Fila $sub 0 'Limpiar DNS' 'Borra la memoria de direcciones. Sirve si una página no abre o abre una vieja.' $tRedFlush
 $null = Agregar-Fila $sub 58 'Renovar conexión' 'Pide una dirección nueva al router. Se corta internet unos segundos.' $tRedRenovar
 $btnRedReset = Agregar-Fila $sub 116 'Reiniciar la red de Windows' 'Para cuando internet anda mal y nada lo arregla. Después hay que reiniciar la PC.'
@@ -5523,6 +5552,7 @@ Agregar-Nota $sub 334 'Todo se puede volver atrás tocando el interruptor o desd
 $sHer = Nueva-Seccion 'Herramientas' 'Herramientas' 'Reparar, revisar y mantener tus programas al día.'
 $pestHer = New-Pestanas $sHer 70 @('Útiles', 'Programas', 'Actualizar', 'Apps de Windows')
 $sub = $pestHer.Paneles['Útiles']
+$script:GridIcono = 'config'; Grid-On $sub 0 104
 $null = Agregar-Fila $sub 0 'Punto de restauración' 'Guarda una "foto" de Windows para volver atrás si algo sale mal.' $tPunto
 $btnReparar = Agregar-Fila $sub 92 'Reparar Windows' 'Busca y arregla archivos de Windows dañados. Tarda de 10 a 30 minutos.'
 $null = Agregar-Fila $sub 184 'Salud de los discos' 'Si están bien, su temperatura y cuánto se gastaron.' $tDiscos

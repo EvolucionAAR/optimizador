@@ -4121,6 +4121,7 @@ function Agregar-Subtitulo($panel, [int]$y, [string]$texto) {
 }
 
 function Agregar-Nota($panel, [int]$y, [string]$texto, [int]$alto = 40) {
+    if ($script:Flujo[$panel]) { $celdaN = Grid-Celda $panel $true $alto; $y = $celdaN.Y }
     $panel.Controls.Add((Reg (New-Texto $texto 0 $y 400 $alto $fDesc $cTexto2) 'full'))
 }
 
@@ -4243,7 +4244,90 @@ function Nuevo-BotonInfo($card, [string]$clave) {
     $card.Controls.Add((Reg $b 'der' 0 -1 196))
 }
 
+# ==========================================================
+#   Modo GRILLA: tarjetas en 2 columnas (estilo Paragon)
+# ==========================================================
+$script:Flujo = @{}
+$script:GridIcono = 'config'
+function Grid-On($panel, [int]$inicio = 0) {
+    $script:Flujo[$panel] = @{ Col = 0; Row = 0; Y0 = $inicio; Paso = 116; Icono = $script:GridIcono }
+}
+# Reserva una celda en la grilla del panel. Devuelve @{ Modo; Y }.
+function Grid-Celda($panel, [bool]$completa = $false, [int]$alto = 104) {
+    $f = $script:Flujo[$panel]
+    if (-not $f) { return $null }
+    if ($completa) {
+        if ($f.Col -ne 0) { $f.Col = 0; $f.Row++ }
+        $y = $f.Y0 + $f.Row * $f.Paso
+        $filas = [int][Math]::Ceiling(($alto + 12) / $f.Paso); if ($filas -lt 1) { $filas = 1 }
+        $f.Row += $filas
+        return @{ Modo = 'full'; Y = $y }
+    }
+    $modo = if ($f.Col -eq 0) { 'h0' } else { 'h1' }
+    $y = $f.Y0 + $f.Row * $f.Paso
+    $f.Col++; if ($f.Col -ge 2) { $f.Col = 0; $f.Row++ }
+    return @{ Modo = $modo; Y = $y }
+}
+# Tarjeta con modo de ancho ('full','h0','h1')
+function New-Tarjeta-Mod($padre, [int]$y, [int]$h, [string]$modo) {
+    $c = New-Object System.Windows.Forms.Panel
+    Doble-Buffer $c
+    $c.BackColor = $cPanel
+    $c.Location = New-Object System.Drawing.Point(0, $y)
+    $c.Size = New-Object System.Drawing.Size(300, $h)
+    $c.Add_Paint({ param($s, $e) Pintar-Tarjeta $s $e.Graphics })
+    $c.Add_Resize({ $this.Invalidate() })
+    $padre.Controls.Add((Reg $c $modo))
+    [void]$script:TarjetasBrillo.Add($c)
+    return $c
+}
+
 function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [string]$desc, [scriptblock]$alActivar, [scriptblock]$alDesactivar) {
+    $f = $script:Flujo[$panel]
+    if ($f) {
+        # ---- Tarjeta estilo grilla (2 columnas, alta, con ícono) ----
+        $celda = Grid-Celda $panel $false 104
+        $card = New-Tarjeta-Mod $panel $celda.Y 104 $celda.Modo
+        $card.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $t = New-Texto $titulo 62 14 200 40 $fNegrita $cTexto
+        $card.Controls.Add((Reg $t 'full' 0 -1 16))
+        $d = New-Texto $desc 16 56 260 34 $fChica $cTexto2
+        $d.AutoEllipsis = $true
+        $card.Controls.Add((Reg $d 'full' 0 -1 16))
+        $est = New-Texto 'Revisando...' 16 0 150 22 $fNegrita $cTexto2
+        $est.TextAlign = 'MiddleLeft'
+        $card.Controls.Add((Reg $est 'full' 28 -1 78))
+        $card.Add_Paint({
+            param($s, $e)
+            $it = $script:Inter[[string]$s.Tag]; if (-not $it) { return }
+            $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+            # caja de ícono arriba-izquierda
+            $bx = 14; $by = 14; $bs = 36
+            $rc = Ruta-Redonda $bx $by $bs $bs 10
+            $g.FillPath((Pincel ([System.Drawing.Color]::FromArgb(40, $cAcento))), $rc)
+            $lp = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(90, $cAcentoSuave), 1); $g.DrawPath($lp, $rc); $lp.Dispose(); $rc.Dispose()
+            $bmp = Icono $it.Icono $cAcentoSuave 20
+            if ($bmp) { $g.DrawImage($bmp, ($bx + 8), ($by + 8), 20, 20) }
+            # interruptor abajo-derecha
+            $sw2 = 50; $sh = 28; $sx = $s.Width - 16 - $sw2; $sy = $s.Height - 16 - $sh
+            $col = $cBorde; if ($it.On -eq $true) { $col = $cAcento }
+            $ruta = Ruta-Redonda $sx $sy $sw2 $sh 14; Pintar-Metal $g $ruta $sy $sh $col 18; $ruta.Dispose()
+            $kx = $sx + 4; if ($it.On -eq $true) { $kx = $sx + $sw2 - 25 }
+            $per = Ruta-Redonda $kx ($sy + 4) 20 20 10; Pintar-Metal $g $per ($sy + 4) 20 (Color '#e9ecf2') 10; $per.Dispose()
+        })
+        $script:Inter[$clave] = @{ Sw = $card; Est = $est; On = $null; Si = $alActivar; No = $alDesactivar; Titulo = $titulo; Grid = $true; Icono = $f.Icono }
+        foreach ($ctl in @($card, $t, $d, $est)) {
+            $ctl.Tag = $clave
+            $ctl.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $ctl.Add_Click({
+                $it = $script:Inter[$this.Tag]
+                $script:ToggleClic = @{ K = $this.Tag; On = ($it.On -ne $true); T = [DateTime]::Now.AddMilliseconds(-50) }
+                if ($it.On -eq $true) { & $it.No $this.Tag } else { & $it.Si $this.Tag }
+            })
+        }
+        return
+    }
+    # ---- Tarjeta clásica (una por fila) ----
     $card = New-Tarjeta $panel $y 58
     $card.Cursor = [System.Windows.Forms.Cursors]::Hand
     $margen = 190; if ($InfoOpciones.ContainsKey($clave)) { $margen = 244 }
@@ -4371,7 +4455,8 @@ function Inter-Ajuste($sub, [int]$y, [string]$k, [string]$titulo, [string]$desc)
 # Fila para ELEGIR una opción (un solo valor con varias alternativas, estilo segmentos)
 $script:OpcionesWin = @()
 function Opcion-Reg($panel, [int]$y, [string]$titulo, [string]$desc, [string]$path, [string]$name, [string]$tipo, $ops, [bool]$reinicio = $false) {
-    $card = New-Tarjeta $panel $y 86
+    if ($script:Flujo[$panel]) { $celdaO = Grid-Celda $panel $true 92; $card = New-Tarjeta-Mod $panel $celdaO.Y 92 'full' }
+    else { $card = New-Tarjeta $panel $y 86 }
     $t = New-Texto $titulo 16 8 300 22 $fNegrita $cTexto
     $card.Controls.Add((Reg $t 'full' 0 -1 12))
     $dd = New-Texto $desc 16 30 300 20 $fChica $cTexto2
@@ -4881,6 +4966,7 @@ $sub.Controls.Add((Reg $listaHist 'full' 0 0))
 $sVel = Nueva-Seccion 'Rendimiento' 'Rendimiento' 'Que la PC abra, responda y funcione más rápido.'
 $pestVel = New-Pestanas $sVel 70 @('Ajustes', 'Abierto ahora', 'Arranque', 'Servicios', 'Ajuste fino')
 $sub = $pestVel.Paneles['Ajustes']
+$script:GridIcono = 'rendimiento'; Grid-On $sub
 Agregar-Interruptor $sub 0 'liviano' 'Modo liviano (todo junto)' 'Prende de una vez las 4 opciones de abajo. Apagarlo las apaga todas.' { param($k) $null = Iniciar-Tarea $tLiviano 'on' } { param($k) $null = Iniciar-Tarea $tLiviano 'off' }
 Inter-Ajuste $sub 66 'energia' 'Máximo rendimiento' 'La PC usa toda su potencia todo el tiempo. Gasta un poco más.'
 Inter-Ajuste $sub 132 'visual' 'Efectos visuales al mínimo' 'Saca sombras y animaciones de Windows. Se nota al reiniciar.'
@@ -4899,6 +4985,7 @@ $aArr = Armar-PestanaApps $pestVel.Paneles['Arranque'] 'Programas que se abren s
 $aArr.Lista.Tag.Fila = 48
 
 $sub = $pestVel.Paneles['Ajuste fino']
+Grid-On $sub
 Inter-Ajuste $sub 0 'respuesta' 'Prioridad al programa que estás usando' 'El procesador atiende primero la ventana que tenés adelante.'
 Inter-Ajuste $sub 66 'nucleos' 'Todos los núcleos siempre activos' 'El procesador no "duerme" núcleos: responde al instante. Gasta un poco más.'
 Inter-Ajuste $sub 132 'throttling' 'Sin frenos de energía' 'Windows deja de bajarle la potencia a los programas que están atrás.'
@@ -4991,12 +5078,14 @@ Inter-Ajuste $sub 156 'dvr' 'Grabación de fondo apagada' 'Windows deja de graba
 Inter-Ajuste $sub 222 'mouse' 'Mouse sin aceleración' 'El mouse responde igual siempre: mejor para apuntar.'
 $null = Agregar-Fila $sub 288 'Liberar memoria en espera' 'Vacía la memoria que Windows guarda "por las dudas". Ideal antes de jugar para evitar tirones.' $tMemEspera
 $sub = $pestGam.Paneles['Gráficos']
+$script:GridIcono = 'juegos'; Grid-On $sub
 Inter-Ajuste $sub 0 'hags' 'Programación de GPU por hardware' 'Menos demora en placas de video modernas. Necesita reiniciar.'
 Inter-Ajuste $sub 66 'ventana' 'Optimización para juegos en ventana' 'Los juegos en ventana o sin bordes andan más fluidos.'
 Inter-Ajuste $sub 132 'pantallacompleta' 'Pantalla completa real' 'Los juegos en pantalla completa toman el control total: menos demora.'
 Inter-Ajuste $sub 198 'vbs' 'Aislamiento del núcleo apagado' 'Puede dar bastantes más FPS. OJO: baja un poco la protección. Necesita reiniciar.'
 $btnDrivers = Agregar-Fila $sub 264 'Drivers de video' 'Revisa si los drivers de tu placa de video están viejos y te lleva a actualizarlos.'
 $sub = $pestGam.Paneles['Ajuste fino']
+Grid-On $sub
 Inter-Ajuste $sub 0 'mmcss' 'Prioridad máxima para juegos' 'Windows le da al juego más procesador y placa de video que a todo lo demás.'
 Inter-Ajuste $sub 66 'red' 'Red sin límites en juegos' 'Windows deja de frenar internet cuando hay juegos o videos abiertos.'
 Inter-Ajuste $sub 132 'nagle' 'Menos lag en juegos online' 'Manda los datos al instante. Se nota al reiniciar la PC.'
@@ -5325,6 +5414,8 @@ $pestWin = New-Pestanas $sWin 122 @('Privacidad', 'IA', 'Inicio', 'Barra', 'Expl
 
 # --- pestaña Privacidad ---
 $subW = $pestWin.Paneles['Privacidad']
+$script:GridIcono = 'windows'
+Grid-On $subW
 Inter-Ajuste $subW 0 'w_defender' 'No enviar muestras a Microsoft Defender' 'Defender deja de subir archivos de ejemplo a Microsoft.'
 Inter-Ajuste $subW 66 'w_ubic' 'Ubicación apagada' 'Windows y las apps dejan de usar tu ubicación.'
 Inter-Ajuste $subW 132 'w_finddev' '"Encontrar mi dispositivo" apagado' 'Windows deja de rastrear dónde está la PC.'
@@ -5334,6 +5425,7 @@ Inter-Ajuste $subW 330 'w_homeconfig' 'Sin página de Inicio en Configuración' 
 
 # --- pestaña IA ---
 $subW = $pestWin.Paneles['IA']
+Grid-On $subW
 Inter-Ajuste $subW 0 'w_recall' 'Windows Recall apagado' 'Windows deja de sacar capturas de lo que hacés para su memoria con IA.'
 Inter-Ajuste $subW 66 'w_aisvc' 'Servicio de IA sin arrancar solo' 'El componente de IA de Windows no se inicia solo.'
 Inter-Ajuste $subW 132 'w_officecop' 'Copilot de Office apagado' 'Saca Copilot de Word, Excel y los demás de Office.'
@@ -5344,6 +5436,7 @@ Inter-Ajuste $subW 396 'w_chromeai' 'IA de Chrome apagada' 'Saca las funciones d
 
 # --- pestaña Inicio ---
 $subW = $pestWin.Paneles['Inicio']
+Grid-On $subW
 Inter-Ajuste $subW 0 'w_bing' 'Buscador del Inicio sin internet (Bing)' 'El buscador del menú Inicio no muestra resultados web ni Copilot.'
 Inter-Ajuste $subW 66 'w_cloudsearch' 'Buscar sin tu cuenta de Microsoft' 'El buscador no usa archivos de tu cuenta en la nube.'
 Inter-Ajuste $subW 132 'w_storesug' 'Sin sugerencias de la Tienda al buscar' 'El buscador no sugiere apps de la Microsoft Store.'
@@ -5354,6 +5447,7 @@ Inter-Ajuste $subW 396 'w_startuser' 'Ocultar tu cuenta en el Inicio' 'No muestr
 
 # --- pestaña Barra ---
 $subW = $pestWin.Paneles['Barra']
+Grid-On $subW
 Inter-Ajuste $subW 0 'w_tbizq' 'Botones de la barra a la izquierda' 'Pone los iconos de la barra de tareas a la izquierda, como Windows 10.'
 Inter-Ajuste $subW 66 'w_taskview' 'Sin botón "Vista de tareas"' 'Saca el botón de vista de tareas de la barra.'
 Inter-Ajuste $subW 132 'w_endtask' '"Finalizar tarea" con clic derecho' 'Agrega "Finalizar tarea" al tocar con el botón derecho en la barra.'
@@ -5366,6 +5460,7 @@ Opcion-Reg $subW 558 'Buscador de la barra' 'Cómo se ve el buscador al lado de 
 
 # --- pestaña Explorador ---
 $subW = $pestWin.Paneles['Explorador']
+Grid-On $subW
 Inter-Ajuste $subW 0 'w_ext' 'Mostrar extensiones de archivos' 'Ves el final de los archivos (.jpg, .pdf, .exe): más seguro contra engaños.'
 Inter-Ajuste $subW 66 'w_ocultos' 'Mostrar archivos ocultos' 'El Explorador muestra los archivos y carpetas ocultos.'
 Inter-Ajuste $subW 132 'w_home' 'Sin "Inicio" en el Explorador' 'Saca la sección Inicio del panel izquierdo del Explorador.'
@@ -5379,6 +5474,7 @@ Opcion-Reg $subW 654 'Alt+Tab muestra' 'Cuántas pestañas del navegador aparece
 
 # --- pestaña Sistema ---
 $subW = $pestWin.Paneles['Sistema']
+Grid-On $subW
 Inter-Ajuste $subW 0 'w_menuclasico' 'Menú clic derecho clásico (completo)' 'Vuelve el menú del botón derecho de Windows 10, sin "Mostrar más opciones".'
 Inter-Ajuste $subW 66 'w_storagesense' 'Sensor de almacenamiento apagado' 'Windows no borra archivos solo para liberar espacio.'
 Inter-Ajuste $subW 132 'w_startupdelay' 'Programas de inicio sin demora' 'Los programas de inicio arrancan sin la espera que mete Windows.'
@@ -5388,6 +5484,7 @@ Inter-Ajuste $subW 330 'w_gamebar' 'Game Bar: menos intromisión' 'Evita que el 
 
 # --- pestaña Updates ---
 $subW = $pestWin.Paneles['Updates']
+Grid-On $subW
 Agregar-Nota $subW 0 'Esto toca cómo se actualiza Windows y algo de seguridad. Para el día a día va bien; si dudás, dejalos como están. Todo es reversible.' 44
 Inter-Ajuste $subW 52 'w_updasap' 'No instalar updates apenas salen' 'Windows espera un poco antes de instalar actualizaciones nuevas.'
 Inter-Ajuste $subW 118 'w_noreboot' 'No reiniciar solo por updates' 'Windows no reinicia la PC por su cuenta mientras la estás usando.'
@@ -5413,6 +5510,7 @@ $sub.Controls.Add((Reg $btnAbrirSeg 'h0' 46))
 $btnAbrirWU = New-Boton 'Buscar actualizaciones de Windows' 200 44
 $sub.Controls.Add((Reg $btnAbrirWU 'h1' 46))
 $sub = $pestSeg.Paneles['Privacidad']
+$script:GridIcono = 'seguridad'; Grid-On $sub
 Inter-Ajuste $sub 0 'telemetria' 'Envío de datos al mínimo' 'Windows manda lo mínimo posible de cómo usás la PC.'
 Inter-Ajuste $sub 66 'anuncios' 'Publicidad personalizada apagada' 'Las apps no te muestran anuncios según lo que hacés.'
 Inter-Ajuste $sub 132 'sugerencias' 'Sin sugerencias ni anuncios de Windows' 'Sin "recomendaciones" ni apps que se instalan solas.'

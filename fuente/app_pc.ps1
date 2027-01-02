@@ -2890,6 +2890,47 @@ function Fondo-De($s) {
     if ($p) { return $p.BackColor } else { return $cFondo }
 }
 
+# --- Fondo vidrio continuo detrás de las tarjetas (sin "marcos") ---
+# Paneles que pintan manchas de color. Las tarjetas copian ese fondo en sus
+# esquinas para que el color sea continuo.
+$script:PanelesBlob = New-Object System.Collections.ArrayList
+$script:BlobCache = @{}
+function Blob-Bitmap([int]$w, [int]$h) {
+    if ($w -lt 1) { $w = 1 }; if ($h -lt 1) { $h = 1 }
+    $k = "${w}x${h}"
+    $bmp = $script:BlobCache[$k]
+    if ($bmp) { return $bmp }
+    foreach ($v in $script:BlobCache.Values) { $v.Dispose() }
+    $script:BlobCache = @{}
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $gg = [System.Drawing.Graphics]::FromImage($bmp)
+    Pintar-Manchas $gg $w $h
+    $gg.Dispose()
+    $script:BlobCache[$k] = $bmp
+    return $bmp
+}
+# Busca el panel con manchas que está detrás y calcula el desplazamiento
+function Ancestro-Blob($s) {
+    $c = $s; $ox = 0; $oy = 0
+    while ($c) {
+        foreach ($b in $script:PanelesBlob) { if ([object]::ReferenceEquals($b, $c)) { return @{ Panel = $c; X = $ox; Y = $oy } } }
+        $ox += $c.Location.X; $oy += $c.Location.Y
+        $c = $c.Parent
+    }
+    return $null
+}
+# Limpia el fondo de un control copiando las manchas del panel de atrás
+function Pintar-Fondo-Heredado($g, $s) {
+    $a = Ancestro-Blob $s
+    if ($a -and $a.Panel.Width -gt 0 -and $a.Panel.Height -gt 0) {
+        $bmp = Blob-Bitmap $a.Panel.Width $a.Panel.Height
+        $g.DrawImage($bmp, [int](-$a.X), [int](-$a.Y), $bmp.Width, $bmp.Height)
+    }
+    else {
+        $g.Clear((Fondo-De $s))
+    }
+}
+
 # Botón propio: esquinas redondeadas, metal mate y brillo al pasar el mouse
 $script:EstBtn = @{}
 function New-Boton([string]$texto, [int]$w, [int]$h, [bool]$principal = $false) {
@@ -2921,7 +2962,7 @@ function Estilo-Boton($b, [bool]$principal, $color = $null) {
 function Pintar-Boton($s, $g) {
     $st = $script:EstBtn[$s]
     $g.SmoothingMode = 'AntiAlias'
-    $g.Clear((Fondo-De $s))
+    Pintar-Fondo-Heredado $g $s
     $w = $s.ClientSize.Width; $h = $s.ClientSize.Height
     if ($w -lt 4 -or $h -lt 4) { return }
     $ruta = Ruta-Redonda 0.5 0.5 ($w - 1.5) ($h - 1.5) 9
@@ -2972,7 +3013,7 @@ $script:TarjetasBrillo = New-Object System.Collections.ArrayList
 $script:TarjetaHover = $null
 function Pintar-Tarjeta($s, $g, $col = $null) {
     $g.SmoothingMode = 'AntiAlias'
-    $g.Clear((Fondo-De $s))
+    Pintar-Fondo-Heredado $g $s
     if (-not $col) { $col = $s.BackColor }
     $hov = [object]::ReferenceEquals($script:TarjetaHover, $s)
     $m = 3; if ($hov) { $m = 1 }
@@ -3998,7 +4039,8 @@ function Nueva-Seccion([string]$nombre, [string]$titulo, [string]$desc) {
         param($s, $e)
         Pintar-Manchas $e.Graphics $s.Width $s.Height
     })
-    $p.Add_Resize({ $this.Invalidate() })
+    [void]$script:PanelesBlob.Add($p)
+    $p.Add_Resize({ $this.Invalidate(); foreach ($hijo in $this.Controls) { $hijo.Invalidate() } })
     $opciones.Controls.Add($p)
     $p.Controls.Add((Reg (New-Texto $titulo 0 0 400 40 $fTitulo $cTexto) 'full'))
     $p.Controls.Add((Reg (New-Texto $desc 0 40 400 24 $fDesc $cTexto2) 'full'))
@@ -4360,6 +4402,8 @@ $secInicio.Add_Paint({
     param($s, $e)
     Pintar-Manchas $e.Graphics $s.Width $s.Height
 })
+[void]$script:PanelesBlob.Add($secInicio)
+$secInicio.Add_Resize({ $this.Invalidate(); foreach ($hijo in $this.Controls) { $hijo.Invalidate() } })
 $secInicio.Visible = $true
 $script:secDash = $secInicio
 

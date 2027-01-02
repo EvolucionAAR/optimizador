@@ -4130,8 +4130,8 @@ function Agregar-Fila($panel, [int]$y, [string]$texto, [string]$desc, [scriptblo
     $f = $script:Flujo[$panel]
     if ($f) {
         # ---- Tarjeta de acción estilo grilla (2 columnas, con ícono) ----
-        $celda = Grid-Celda $panel $false 92
-        $card = New-Tarjeta-Mod $panel $celda.Y 92 $celda.Modo
+        $celda = Grid-Celda $panel $false 104
+        $card = New-Tarjeta-Mod $panel $celda.Y 104 $celda.Modo
         $card.Tag = $f.Icono
         $card.Add_Paint({
             param($s, $e)
@@ -4143,14 +4143,14 @@ function Agregar-Fila($panel, [int]$y, [string]$texto, [string]$desc, [scriptblo
             $bmp = Icono ([string]$s.Tag) $cAcentoSuave 20
             if ($bmp) { $g.DrawImage($bmp, ($bx + 7), ($by + 7), 20, 20) }
         })
-        $b = New-Boton $texto 220 32
-        $b.Location = New-Object System.Drawing.Point(58, 13)
+        $b = New-Boton $texto 220 34
+        $b.Location = New-Object System.Drawing.Point(58, 14)
         if ($tarea) {
             $b.Tag = $tarea
             $b.Add_Click({ $null = Iniciar-Tarea $this.Tag })
         }
-        $card.Controls.Add($b)
-        $l = New-Texto $desc 16 54 260 32 $fChica $cTexto2
+        $card.Controls.Add((Reg $b 'full' 0 -1 16))
+        $l = New-Texto $desc 16 60 260 34 $fChica $cTexto2
         $card.Controls.Add((Reg $l 'full' 0 -1 16))
         return $b
     }
@@ -4276,7 +4276,7 @@ function Nuevo-BotonInfo($card, [string]$clave) {
 # ==========================================================
 $script:Flujo = @{}
 $script:GridIcono = 'config'
-function Grid-On($panel, [int]$inicio = 0, [int]$paso = 142) {
+function Grid-On($panel, [int]$inicio = 0, [int]$paso = 154) {
     $script:Flujo[$panel] = @{ Col = 0; Row = 0; Y0 = $inicio; Paso = $paso; Icono = $script:GridIcono }
 }
 # Reserva una celda en la grilla del panel. Devuelve @{ Modo; Y }.
@@ -4313,16 +4313,16 @@ function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [
     $f = $script:Flujo[$panel]
     if ($f) {
         # ---- Tarjeta estilo grilla (2 columnas, alta, con ícono) ----
-        $celda = Grid-Celda $panel $false 130
-        $card = New-Tarjeta-Mod $panel $celda.Y 130 $celda.Modo
+        $celda = Grid-Celda $panel $false 140
+        $card = New-Tarjeta-Mod $panel $celda.Y 140 $celda.Modo
         $card.Cursor = [System.Windows.Forms.Cursors]::Hand
         $t = New-Texto $titulo 60 12 200 40 $fNegrita $cTexto
         $card.Controls.Add((Reg $t 'full' 0 -1 16))
-        $d = New-Texto $desc 16 54 260 36 $fChica $cTexto2
+        $d = New-Texto $desc 16 54 260 34 $fChica $cTexto2
         $card.Controls.Add((Reg $d 'full' 0 -1 16))
         $est = New-Texto 'Revisando...' 16 0 150 24 $fNegrita $cTexto2
         $est.TextAlign = 'MiddleLeft'
-        $card.Controls.Add((Reg $est 'full' 32 -1 86))
+        $card.Controls.Add((Reg $est 'full' 42 -1 86))
         $card.Add_Paint({
             param($s, $e)
             $it = $script:Inter[[string]$s.Tag]; if (-not $it) { return }
@@ -4334,8 +4334,8 @@ function Agregar-Interruptor($panel, [int]$y, [string]$clave, [string]$titulo, [
             $lp = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(90, $cAcentoSuave), 1); $g.DrawPath($lp, $rc); $lp.Dispose(); $rc.Dispose()
             $bmp = Icono $it.Icono $cAcentoSuave 20
             if ($bmp) { $g.DrawImage($bmp, ($bx + 8), ($by + 8), 20, 20) }
-            # interruptor abajo-derecha (fila propia, debajo de la descripción)
-            $sw2 = 50; $sh = 28; $sx = $s.Width - 16 - $sw2; $sy = $s.Height - 34
+            # interruptor abajo-derecha (fila propia, con margen del piso)
+            $sw2 = 50; $sh = 28; $sx = $s.Width - 16 - $sw2; $sy = $s.Height - 18 - $sh
             $col = $cBorde; if ($it.On -eq $true) { $col = $cAcento }
             $ruta = Ruta-Redonda $sx $sy $sw2 $sh 14; Pintar-Metal $g $ruta $sy $sh $col 18; $ruta.Dispose()
             $kx = $sx + 4; if ($it.On -eq $true) { $kx = $sx + $sw2 - 25 }
@@ -5145,7 +5145,7 @@ $cardRes.Controls.Add((New-Texto 'milisegundos (menos es mejor)' 252 88 220 20 $
 Agregar-Nota $sub 204 'Mide la velocidad de descarga y la demora con Google, Cloudflare y servidores de juegos de Brasil y EE.UU. El detalle aparece abajo a la derecha.' 44
 
 $sub = $pestNet.Paneles['DNS']
-$script:GridIcono = 'internet'; Grid-On $sub 0 104
+$script:GridIcono = 'internet'; Grid-On $sub 0 116
 Agregar-Nota $sub 0 'El DNS es como la "guía telefónica" de internet. Cambiarlo puede hacer que las páginas abran más rápido o bloquear publicidad. El violeta es el que usás ahora.' 42
 $DnsOpciones = @(
     @{ N = 'Automático'; S = @(); D = 'El de tu compañía de internet. Es lo normal.' }
@@ -5229,7 +5229,7 @@ $sub.Controls.Add((Reg $listaRed 'full' 0 30))
 $sub.Controls.Add((Reg (New-Texto 'Si ves algo que no reconocés, cambiá la contraseña del WiFi desde la configuración del router.' 0 0 400 24 $fChica $cTexto2) 'full' 26))
 
 $sub = $pestNet.Paneles['Reparar']
-Grid-On $sub 0 104
+Grid-On $sub 0 116
 $null = Agregar-Fila $sub 0 'Limpiar DNS' 'Borra la memoria de direcciones. Sirve si una página no abre o abre una vieja.' $tRedFlush
 $null = Agregar-Fila $sub 58 'Renovar conexión' 'Pide una dirección nueva al router. Se corta internet unos segundos.' $tRedRenovar
 $btnRedReset = Agregar-Fila $sub 116 'Reiniciar la red de Windows' 'Para cuando internet anda mal y nada lo arregla. Después hay que reiniciar la PC.'
@@ -5552,7 +5552,7 @@ Agregar-Nota $sub 334 'Todo se puede volver atrás tocando el interruptor o desd
 $sHer = Nueva-Seccion 'Herramientas' 'Herramientas' 'Reparar, revisar y mantener tus programas al día.'
 $pestHer = New-Pestanas $sHer 70 @('Útiles', 'Programas', 'Actualizar', 'Apps de Windows')
 $sub = $pestHer.Paneles['Útiles']
-$script:GridIcono = 'config'; Grid-On $sub 0 104
+$script:GridIcono = 'config'; Grid-On $sub 0 116
 $null = Agregar-Fila $sub 0 'Punto de restauración' 'Guarda una "foto" de Windows para volver atrás si algo sale mal.' $tPunto
 $btnReparar = Agregar-Fila $sub 92 'Reparar Windows' 'Busca y arregla archivos de Windows dañados. Tarda de 10 a 30 minutos.'
 $null = Agregar-Fila $sub 184 'Salud de los discos' 'Si están bien, su temperatura y cuánto se gastaron.' $tDiscos
